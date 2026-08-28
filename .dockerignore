@@ -1,0 +1,9 @@
+.env
+.env.*
+.git
+.gitignore
+vendor/
+node_modules/
+README*.md
+schema.sql
+firmware/

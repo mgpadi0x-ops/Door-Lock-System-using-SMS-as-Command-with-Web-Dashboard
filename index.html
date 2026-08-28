@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Door Lock Control Panel</title>
+<link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+
+<!-- ===================== LOGIN ===================== -->
+<div id="loginScreen" class="login-screen">
+  <div class="login-card">
+    <div class="login-logo-wrap">
+      <img src="cfcst_logo.png" alt="CFCST logo" class="login-logo" />
+    </div>
+    <h1>CFCST Admin Office</h1>
+    <p class="helptext">Welcome to the Ofiice of the Supervisor</p>
+
+    <!-- Step 1: username + password -->
+    <form id="loginForm">
+      <div class="field">
+        <label for="loginUsername">Username</label>
+        <input id="loginUsername" autocomplete="username" placeholder=" " required />
+      </div>
+      <div class="field">
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" type="password" autocomplete="current-password" placeholder=" " required />
+      </div>
+      <div id="loginError" class="error-text hidden"></div>
+      <button class="btn primary" type="submit" style="width:100%">Login</button>
+    </form>
+  </div>
+</div>
+
+<!-- ===================== APP SHELL ===================== -->
+<div id="appShell" class="app-shell hidden">
+  <nav class="sidebar">
+    <div class="brand">
+      <img src="cfcst_logo.png" alt="CFCST logo" class="brand-logo" />
+      <span>Admin Door Lock</span>
+    </div>
+    <button class="nav-item active" data-view="overview">Overview</button>
+    <button class="nav-item" data-view="users">Allow List</button>
+    <button class="nav-item" data-view="mode">Mode &amp; Guest</button>
+    <button class="nav-item" data-view="sms">SMS Log</button>
+    <button class="nav-item" data-view="access">Access Log</button>
+    <button class="nav-item" data-view="admins">Admins</button>
+    <div class="nav-spacer"></div>
+    <button class="nav-item" id="logoutBtn">Log out</button>
+  </nav>
+
+  <main class="main">
+
+    <!-- ---------- Overview ---------- -->
+    <section id="view-overview" class="view">
+      <div class="topbar">
+        <h1>Overview</h1>
+        <span id="syncPill" class="pill"><span class="pill-dot dot-offline"></span> checking sync…</span>
+      </div>
+
+      <div class="panel overview-mode-panel">
+        <div class="topbar overview-mode-header">
+          <h2>Quick mode </h2>
+        </div>
+        <div class="overview-mode-buttons">
+          <button class="btn mode-normal" data-mode="NORMAL">NORMAL</button>
+          <button class="btn mode-lockdown" data-mode="LOCKDOWN">LOCKDOWN</button>
+          <button class="btn mode-maintenance" data-mode="MAINTENANCE">MAINTENANCE</button>
+        </div>
+        <div id="overviewCommandFeedback" class="helptext"></div>
+      </div>
+
+      <div id="deviceCards"></div>
+
+      <div class="panel">
+        <h2>Live audit log</h2>
+        <div id="overviewLogTail" class="log-tail"></div>
+      </div>
+    </section>
+
+    <!-- ---------- Allow List ---------- -->
+    <section id="view-users" class="view hidden">
+      <div class="topbar"><h1>Allow List</h1></div>
+
+      <div class="panel">
+        <h2>Enroll allowed user</h2>
+        <p class="helptext">Add as many people as needed. Each person stays Unenrolled until the fingerprint scanner confirms enrollment.</p>
+        <form id="addEmployeeForm">
+          <div class="field"><label for="empName">Name</label><input id="empName" required /></div>
+          <div class="field"><label for="empRole">Role (optional)</label><input id="empRole" /></div>
+          <button id="addUserBtn" class="btn primary" type="submit">Add user</button>
+          <div id="enrollmentFeedback" class="helptext"></div>
+        </form>
+      </div>
+
+      <div class="panel">
+        <h2>Allowed users</h2>
+        <table>
+          <thead><tr><th>Name</th><th>Role</th><th>Status</th><th></th></tr></thead>
+          <tbody id="employeeTableBody"></tbody>
+        </table>
+      </div>
+
+      <div id="enrollmentModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="enrollmentModalTitle">
+        <div class="modal-card">
+          <h2 id="enrollmentModalTitle">User added to Allow List</h2>
+          <p id="enrollmentModalText" class="helptext"></p>
+          <div id="enrollmentModalError" class="error-text hidden"></div>
+          <div class="btn-row modal-actions">
+            <button id="continueScanBtn" class="btn primary" type="button">Continue scanning</button>
+            <button id="scanLaterBtn" class="btn" type="button">Scan later</button>
+            <button id="cancelEnrollmentBtn" class="btn" type="button">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- Mode & Guest ---------- -->
+    <section id="view-mode" class="view hidden">
+      <div class="topbar"><h1>Mode &amp; Guest Access</h1></div>
+
+      <div class="panel">
+        <h2>Switch mode</h2>
+        <div class="btn-row">
+          <button class="btn" data-mode="NORMAL">NORMAL</button>
+          <button class="btn danger" data-mode="LOCKDOWN">LOCKDOWN</button>
+          <button class="btn" data-mode="MAINTENANCE">MAINTENANCE</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Guest access window</h2>
+        <p class="helptext">Door stays unlocked for the whole window by default. Check the box below for a single-entry visitor instead.</p>
+        <form id="guestForm">
+          <div class="grid-2">
+            <div class="field"><label for="guestMinutes">Duration (minutes)</label><input id="guestMinutes" type="number" min="1" value="30" required /></div>
+            <div class="field">
+              <label for="guestRelock">Behavior</label>
+              <select id="guestRelock">
+                <option value="false">Stay unlocked for full window</option>
+                <option value="true">Relock after first entry</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn primary" type="submit">Start guest window</button>
+        </form>
+      </div>
+
+      <div id="commandFeedback" class="helptext"></div>
+    </section>
+
+    <!-- ---------- SMS Log ---------- -->
+    <section id="view-sms" class="view hidden">
+      <div class="topbar"><h1>SMS Command History</h1></div>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Time</th><th>From</th><th>Command</th><th>Result</th><th>Device</th></tr></thead>
+          <tbody id="smsTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ---------- Access Log ---------- -->
+    <section id="view-access" class="view hidden">
+      <div class="topbar">
+        <h1>Access Log</h1>
+        <select id="accessTypeFilter">
+          <option value="">All event types</option>
+          <option value="fingerprint">Fingerprint</option>
+          <option value="sms_command">SMS command</option>
+          <option value="key_override">Key override</option>
+          <option value="guest_access">Guest access</option>
+          <option value="dashboard_command">Dashboard command</option>
+        </select>
+      </div>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Time</th><th>Type</th><th>Who / What</th><th>Mode</th><th>Detail</th><th>Device</th></tr></thead>
+          <tbody id="accessTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ---------- Admins ---------- -->
+    <section id="view-admins" class="view hidden">
+      <div class="topbar"><h1>Admin Accounts</h1></div>
+
+      <div class="panel">
+        <h2>Add an admin</h2>
+        <p class="helptext">This records the admin here. The device's own SMS allowlist is still updated separately, the way it's designed — via ADDADMIN sent by an existing admin.</p>
+        <form id="addAdminForm">
+          <div class="grid-2">
+            <div class="field"><label for="adminPhone">Phone (E.164)</label><input id="adminPhone" placeholder="+15551234567" required /></div>
+            <div class="field"><label for="adminName">Name</label><input id="adminName" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label for="adminUsername">Dashboard username (optional)</label><input id="adminUsername" /></div>
+            <div class="field"><label for="adminPassword">Dashboard password (optional)</label><input id="adminPassword" type="password" /></div>
+          </div>
+          <button class="btn primary" type="submit">Add admin</button>
+        </form>
+      </div>
+
+      <div class="panel">
+        <h2>All admins</h2>
+        <table>
+          <thead><tr><th>Phone</th><th>Name</th><th>Username</th><th>Added by</th><th></th></tr></thead>
+          <tbody id="adminTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

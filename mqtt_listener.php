@@ -1,0 +1,225 @@
+<?php
+// mqtt_listener.php
+//
+// Standalone, always-running process that maintains the MQTT connection
+// to the door lock device(s) and writes their events into MySQL. This is
+// the PHP equivalent of config/mqtt.js's role in the Node version — it
+// can't run "inside" Apache/XAMPP, because Apache tears a PHP process
+// down as soon as it has sent a response, and this needs to stay
+// connected continuously.
+//
+// Run it with:
+//   php mqtt_listener.php
+//
+// ...and leave that terminal window open for as long as you want the
+// device connection live. The web dashboard works fine without this
+// running — login, employee/admin management, and viewing past logs are
+// all unaffected. Only live device sync (new access-log/sms-log rows,
+// device status updates) and outgoing commands stop.
+//
+// For a real deployment, run this under something that restarts it if it
+// crashes and keeps it running in the background — e.g. NSSM
+// (https://nssm.cc/) to install it as a Windows service, or Task
+// Scheduler with "restart on failure".
+
+require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/enrollment.php';
+
+$autoload = __DIR__ . '/vendor/autoload.php';
+if (!is_file($autoload)) {
+    fwrite(STDERR, "vendor/autoload.php not found. Run \"composer require php-mqtt/client\" in this folder first.\n");
+    exit(1);
+}
+require $autoload;
+
+use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\ConnectionSettings;
+
+$prefix = env('MQTT_TOPIC_PREFIX', 'devices');
+$deviceId = env('DEVICE_ID', 'front-door');
+
+$host = env('MQTT_HOST');
+$port = (int) env('MQTT_PORT', 8883);
+if (!$host) {
+    $parts = parse_url((string) env('MQTT_BROKER_URL', ''));
+    $host = $parts['host'] ?? 'localhost';
+    $port = $parts['port'] ?? $port;
+}
+
+$useTls = filter_var(env('MQTT_USE_TLS', 'true'), FILTER_VALIDATE_BOOLEAN);
+$settings = (new ConnectionSettings())
+    ->setUseTls($useTls)
+    ->setKeepAliveInterval(60);
+
+if ($useTls) {
+    $settings = $settings->setTlsVerifyPeer(true);
+}
+
+$ca = env('MQTT_CA_CERT_PATH');
+if ($ca) {
+    $settings = $settings->setTlsCertificateAuthorityFile($ca);
+}
+
+$certPath = env('MQTT_CLIENT_CERT_PATH');
+$keyPath = env('MQTT_CLIENT_KEY_PATH');
+if ($certPath && $keyPath) {
+    $settings = $settings
+        ->setTlsClientCertificateFile($certPath)
+        ->setTlsClientCertificateKeyFile($keyPath);
+} elseif (env('MQTT_USERNAME')) {
+    $settings = $settings
+        ->setUsername(env('MQTT_USERNAME'))
+        ->setPassword(env('MQTT_PASSWORD'));
+}
+
+function is_list_array(array $arr): bool {
+    if ($arr === []) {
+        return true;
+    }
+    return array_keys($arr) === range(0, count($arr) - 1);
+}
+
+function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
+    $now = now_utc();
+        $sql = "INSERT INTO device_status (device_id, lock_state, battery, mode, guest_until, connectivity, last_seen, last_synced, queue_depth)
+                        VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, 'online', :now1, :now2, :queue_depth)
+            ON DUPLICATE KEY UPDATE
+                            lock_state = VALUES(lock_state),
+              battery = VALUES(battery),
+              mode = VALUES(mode),
+              guest_until = VALUES(guest_until),
+              connectivity = 'online',
+              last_seen = VALUES(last_seen),
+              last_synced = VALUES(last_synced),
+              queue_depth = VALUES(queue_depth)";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([
+        'device_id' => $deviceId,
+        'lock_state' => $payload['lock_state'] ?? 'UNKNOWN',
+        'battery' => $payload['battery'] ?? null,
+        'mode' => $payload['mode'] ?? 'NORMAL',
+        'guest_until' => $payload['guest_until'] ?? null,
+        'now1' => $now,
+        'now2' => $now,
+        'queue_depth' => $payload['queue_depth'] ?? 0,
+    ]);
+}
+
+function mqtt_insert_access_event(PDO $pdo, array $row): void {
+    $row['synced_at'] = now_utc();
+    $stmt = $pdo->prepare(
+        'INSERT IGNORE INTO access_log
+            (event_id, event_type, employee_id, admin_phone, mode, detail, device_id, device_timestamp, synced_at)
+         VALUES
+            (:event_id, :event_type, :employee_id, :admin_phone, :mode, :detail, :device_id, :device_timestamp, :synced_at)'
+    );
+    $stmt->execute($row);
+}
+
+function mqtt_insert_sms_event(PDO $pdo, array $row): void {
+    $row['synced_at'] = now_utc();
+    $stmt = $pdo->prepare(
+        'INSERT IGNORE INTO sms_log
+            (event_id, from_phone, command_raw, accepted, reason, device_id, device_timestamp, synced_at)
+         VALUES
+            (:event_id, :from_phone, :command_raw, :accepted, :reason, :device_id, :device_timestamp, :synced_at)'
+    );
+    $stmt->execute($row);
+}
+
+function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $deviceId, array $payload): void {
+    $eventId = $payload['event_id'] ?? null;
+    $eventType = $payload['event_type'] ?? null;
+    if (!$eventId || !$eventType) {
+        fwrite(STDERR, "[mqtt] Dropped malformed event (missing event_id/event_type) from {$deviceId}\n");
+        return;
+    }
+
+    if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
+        $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
+        if ($employeeId) {
+            complete_enrollment($pdo, $employeeId);
+        }
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+        return;
+    }
+
+    if ($eventType === 'enrollment_failed') {
+        $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
+        if ($employeeId) {
+            fail_enrollment($pdo, $employeeId);
+        }
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+        return;
+    }
+
+    if ($eventType === 'sms_command') {
+        mqtt_insert_sms_event($pdo, [
+            'event_id' => $eventId,
+            'from_phone' => $payload['from_phone'] ?? null,
+            'command_raw' => $payload['command_raw'] ?? '',
+            'accepted' => !empty($payload['accepted']) ? 1 : 0,
+            'reason' => $payload['reason'] ?? null,
+            'device_id' => $deviceId,
+            'device_timestamp' => $payload['device_timestamp'] ?? null,
+        ]);
+    } else {
+        mqtt_insert_access_event($pdo, [
+            'event_id' => $eventId,
+            'event_type' => $eventType,
+            'employee_id' => $payload['employee_id'] ?? null,
+            'admin_phone' => $payload['admin_phone'] ?? null,
+            'mode' => $payload['mode'] ?? null,
+            'detail' => $payload['detail'] ?? null,
+            'device_id' => $deviceId,
+            'device_timestamp' => $payload['device_timestamp'] ?? null,
+        ]);
+    }
+
+    // Acknowledge so the device can drop it from its offline-replay queue.
+    $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+}
+
+$clientId = env('MQTT_CLIENT_ID', 'door-lock-backend');
+$mqtt = new MqttClient($host, $port, $clientId);
+$pdo = get_db();
+
+echo "[mqtt] Connecting to {$host}:{$port} ...\n";
+$mqtt->connect($settings, true);
+echo "[mqtt] Connected. Listening on {$prefix}/{$deviceId}/status and {$prefix}/{$deviceId}/events ...\n";
+
+$mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message) use ($pdo, $deviceId) {
+    $payload = json_decode($message, true);
+    if (!is_array($payload)) {
+        fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
+        return;
+    }
+    try {
+        mqtt_upsert_status($pdo, $deviceId, $payload);
+    } catch (\Throwable $e) {
+        fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$e->getMessage()}\n");
+    }
+}, 1);
+
+$mqtt->subscribe("{$prefix}/{$deviceId}/events", function (string $topic, string $message) use ($pdo, $mqtt, $prefix, $deviceId) {
+    $payload = json_decode($message, true);
+    if (!is_array($payload)) {
+        fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
+        return;
+    }
+    // A device may publish a single event object or a batch array.
+    $events = is_list_array($payload) ? $payload : [$payload];
+    foreach ($events as $evt) {
+        if (!is_array($evt)) {
+            continue;
+        }
+        try {
+            mqtt_handle_event($pdo, $mqtt, $prefix, $deviceId, $evt);
+        } catch (\Throwable $e) {
+            fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$e->getMessage()}\n");
+        }
+    }
+}, 1);
+
+$mqtt->loop(true);
+$mqtt->disconnect();

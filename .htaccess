@@ -1,0 +1,6 @@
+# Prevents .env (DB credentials, JWT secret) and a few other
+# non-public files from ever being served directly if someone requests
+# them by URL — e.g. http://localhost/door-lock-dashboard/.env
+<FilesMatch "^(\.env.*|composer\.(json|lock)|schema\.sql)$">
+    Require all denied
+</FilesMatch>

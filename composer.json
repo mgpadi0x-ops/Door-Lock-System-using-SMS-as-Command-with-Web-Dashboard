@@ -1,0 +1,8 @@
+{
+    "name": "door-lock-dashboard/xampp-port",
+    "description": "PHP + MySQL backend for the door lock dashboard, ported for XAMPP",
+    "require": {
+        "php": ">=8.0",
+        "php-mqtt/client": "^2.1"
+    }
+}
