@@ -1,0 +1,12 @@
+RewriteEngine On
+
+# Apache commonly strips the Authorization header before PHP ever sees
+# it (a long-standing default, not an XAMPP-specific quirk). Without this,
+# every login-protected request would fail with "Missing or malformed
+# Authorization header" even though the browser sent it correctly.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]
