@@ -24,12 +24,11 @@ RUN chown -R www-data:www-data /var/www/html
 FROM php:8.3-apache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
+    ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN docker-php-ext-install pdo_mysql sockets && \
-    a2enmod rewrite && \
-    a2conf enable mpm_prefork
+    a2enmod rewrite
 
 WORKDIR /var/www/html
 COPY --from=builder --chown=www-data:www-data /var/www/html .
