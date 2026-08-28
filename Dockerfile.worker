@@ -1,16 +1,34 @@
-FROM php:8.3-cli
+# Build stage: dependencies and Composer
+FROM php:8.3-cli AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git unzip zip ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && docker-php-ext-install pdo_mysql sockets
+    git unzip ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN docker-php-ext-install pdo_mysql sockets
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 WORKDIR /app
 COPY composer.json composer.lock ./
-RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-progress
+RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-progress && \
+    rm -rf /usr/bin/composer
 
 COPY . .
 
+RUN chown -R www-data:www-data /app
+
+# Production stage
+FROM php:8.3-cli
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN docker-php-ext-install pdo_mysql sockets
+
+WORKDIR /app
+COPY --from=builder --chown=www-data:www-data /app .
+
+USER www-data
 CMD ["php", "mqtt_listener.php"]
