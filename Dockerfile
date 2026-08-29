@@ -22,10 +22,12 @@ RUN chown -R www-data:www-data /var/www/html
 FROM php:8.3-fpm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    nginx ca-certificates curl \
+    nginx ca-certificates curl netcat-traditional \
     && rm -rf /var/lib/apt/lists/*
 
 RUN docker-php-ext-install pdo_mysql sockets
+
+COPY .docker/php-fpm.conf /usr/local/etc/php-fpm.d/zzz-override.conf
 
 WORKDIR /var/www/html
 COPY --from=php-builder --chown=www-data:www-data /var/www/html .
