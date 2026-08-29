@@ -1,20 +1,11 @@
 # Build stage: dependencies and Composer
-FROM php:8.3-apache AS builder
+FROM php:8.3-fpm AS php-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 RUN docker-php-ext-install pdo_mysql sockets
-
-RUN rm -f /usr/local/apache2/modules/mod_mpm_worker.so /usr/local/apache2/modules/mod_mpm_event.so 2>/dev/null || true
-
-RUN a2enmod rewrite
-
-RUN a2dismod mpm_worker mpm_event 2>/dev/null || true && \
-    rm -f /etc/apache2/mods-available/mpm_worker.load /etc/apache2/mods-available/mpm_worker.conf && \
-    rm -f /etc/apache2/mods-available/mpm_event.load /etc/apache2/mods-available/mpm_event.conf && \
-    rm -f /etc/apache2/mods-enabled/mpm_worker* /etc/apache2/mods-enabled/mpm_event*
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
@@ -27,23 +18,38 @@ COPY . .
 
 RUN chown -R www-data:www-data /var/www/html
 
-# Production stage
-FROM php:8.3-apache
+# Runtime stage: php-fpm + nginx
+FROM php:8.3-fpm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl \
+    nginx ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN docker-php-ext-install pdo_mysql sockets && \
-    a2enmod rewrite
+RUN docker-php-ext-install pdo_mysql sockets
 
-RUN a2dismod mpm_worker mpm_event 2>/dev/null || true && \
-    rm -f /etc/apache2/mods-available/mpm_worker.load /etc/apache2/mods-available/mpm_worker.conf && \
-    rm -f /etc/apache2/mods-available/mpm_event.load /etc/apache2/mods-available/mpm_event.conf && \
-    rm -f /etc/apache2/mods-enabled/mpm_worker* /etc/apache2/mods-enabled/mpm_event*
+# Create nginx config
+RUN mkdir -p /etc/nginx/conf.d && \
+    echo 'server { \
+        listen 80; \
+        server_name _; \
+        root /var/www/html; \
+        index index.php; \
+        location ~ \.php$ { \
+            fastcgi_pass 127.0.0.1:9000; \
+            fastcgi_index index.php; \
+            include fastcgi_params; \
+            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; \
+        } \
+        location ~ /\.ht { \
+            deny all; \
+        } \
+    }' > /etc/nginx/conf.d/default.conf
 
 WORKDIR /var/www/html
-COPY --from=builder --chown=www-data:www-data /var/www/html .
+COPY --from=php-builder --chown=www-data:www-data /var/www/html .
+
+# Start both php-fpm and nginx
+CMD php-fpm -D && nginx -g "daemon off;"
 
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
