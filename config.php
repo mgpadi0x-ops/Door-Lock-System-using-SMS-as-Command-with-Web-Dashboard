@@ -94,8 +94,8 @@ function get_db(): PDO {
         return $pdo;
     }
 
-    $host = env('DB_HOST', 'centerbeam.proxy.rlwy.net');
-    $port = env('DB_PORT', '59736');
+    $host = env('DB_HOST', 'mysql.railway.internal');
+    $port = env('DB_PORT', '3306');
     $name = env('DB_NAME', 'railway');
     $user = env('DB_USER', 'root');
     $pass = env('DB_PASS', 'LGmXRnyfVgKQDDayHQmsxUTNdoxSGiLz');
