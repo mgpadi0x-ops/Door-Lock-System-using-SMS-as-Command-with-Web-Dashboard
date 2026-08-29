@@ -11,6 +11,11 @@ RUN rm -f /usr/local/apache2/modules/mod_mpm_worker.so /usr/local/apache2/module
 
 RUN a2enmod rewrite
 
+RUN a2dismod mpm_worker mpm_event 2>/dev/null || true && \
+    rm -f /etc/apache2/mods-available/mpm_worker.load /etc/apache2/mods-available/mpm_worker.conf && \
+    rm -f /etc/apache2/mods-available/mpm_event.load /etc/apache2/mods-available/mpm_event.conf && \
+    rm -f /etc/apache2/mods-enabled/mpm_worker* /etc/apache2/mods-enabled/mpm_event*
+
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 WORKDIR /var/www/html
@@ -32,7 +37,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN docker-php-ext-install pdo_mysql sockets && \
     a2enmod rewrite
 
-RUN rm -f /usr/local/apache2/modules/mod_mpm_worker.so /usr/local/apache2/modules/mod_mpm_event.so 2>/dev/null || true
+RUN a2dismod mpm_worker mpm_event 2>/dev/null || true && \
+    rm -f /etc/apache2/mods-available/mpm_worker.load /etc/apache2/mods-available/mpm_worker.conf && \
+    rm -f /etc/apache2/mods-available/mpm_event.load /etc/apache2/mods-available/mpm_event.conf && \
+    rm -f /etc/apache2/mods-enabled/mpm_worker* /etc/apache2/mods-enabled/mpm_event*
 
 WORKDIR /var/www/html
 COPY --from=builder --chown=www-data:www-data /var/www/html .
