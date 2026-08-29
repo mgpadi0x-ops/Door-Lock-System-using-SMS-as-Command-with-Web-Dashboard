@@ -37,7 +37,7 @@ COPY .docker/startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh
 
 # Start services
-CMD service php8.2-fpm start && nginx -g 'daemon off;
+CMD service php8.2-fpm start && nginx -g
 # ["/usr/local/bin/startup.sh"]
 
 EXPOSE 80
