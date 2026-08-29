@@ -1,4 +1,4 @@
-n# Build stage: dependencies and Composer
+# Build stage: dependencies and Composer
 FROM php:8.3-fpm AS php-builder
 
 RUN apt-get update && apt-get install -y nginx 
