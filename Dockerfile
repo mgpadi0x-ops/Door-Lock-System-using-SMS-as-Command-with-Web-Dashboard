@@ -36,8 +36,13 @@ COPY .docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY .docker/startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh
 
+# Use supervisord to run both processes
+RUN apt-get install -y supervisor
+COPY .docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
 # Start services
-CMD service php8.2-fpm start && nginx -g
+CMD ["supervisord", "-n"]
+# CMD service php8.2-fpm start && nginx -g
 # ["/usr/local/bin/startup.sh"]
 
 EXPOSE 80
