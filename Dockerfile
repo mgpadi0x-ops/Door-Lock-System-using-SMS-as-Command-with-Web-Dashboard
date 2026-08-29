@@ -27,29 +27,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN docker-php-ext-install pdo_mysql sockets
 
-# Create nginx config
-RUN mkdir -p /etc/nginx/conf.d && \
-    echo 'server { \
-        listen 80; \
-        server_name _; \
-        root /var/www/html; \
-        index index.php; \
-        location ~ \.php$ { \
-            fastcgi_pass 127.0.0.1:9000; \
-            fastcgi_index index.php; \
-            include fastcgi_params; \
-            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; \
-        } \
-        location ~ /\.ht { \
-            deny all; \
-        } \
-    }' > /etc/nginx/conf.d/default.conf
-
 WORKDIR /var/www/html
 COPY --from=php-builder --chown=www-data:www-data /var/www/html .
 
-# Start both php-fpm and nginx
-CMD php-fpm -D && nginx -g "daemon off;"
+# Copy config files
+COPY .docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY .docker/startup.sh /usr/local/bin/startup.sh
+RUN chmod +x /usr/local/bin/startup.sh
+
+# Start services
+CMD ["/usr/local/bin/startup.sh"]
 
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
