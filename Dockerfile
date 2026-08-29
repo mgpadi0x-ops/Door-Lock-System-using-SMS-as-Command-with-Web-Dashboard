@@ -26,6 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN docker-php-ext-install pdo_mysql sockets
+RUN rm -f /etc/nginx/sites-enabled/default
 
 WORKDIR /var/www/html
 COPY --from=php-builder --chown=www-data:www-data /var/www/html .
