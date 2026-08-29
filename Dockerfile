@@ -9,6 +9,8 @@ RUN docker-php-ext-install pdo_mysql sockets
 
 RUN a2enmod rewrite
 
+COPY .docker/mpm-config.conf /etc/apache2/conf-enabled/mpm-config.conf
+
 RUN a2dismod mpm_prefork mpm_worker mpm_event 2>/dev/null || true && \
     a2enmod mpm_prefork
 
@@ -32,6 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN docker-php-ext-install pdo_mysql sockets && \
     a2enmod rewrite
+
+COPY .docker/mpm-config.conf /etc/apache2/conf-enabled/mpm-config.conf
 
 RUN a2dismod mpm_prefork mpm_worker mpm_event 2>/dev/null || true && \
     a2enmod mpm_prefork
