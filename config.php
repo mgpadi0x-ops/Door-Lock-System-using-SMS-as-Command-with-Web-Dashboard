@@ -94,11 +94,11 @@ function get_db(): PDO {
         return $pdo;
     }
 
-    $host = env('DB_HOST', 'localhost');
-    $port = env('DB_PORT', '3306');
-    $name = env('DB_NAME', 'door_lock');
+    $host = env('DB_HOST', 'centerbeam.proxy.rlwy.net');
+    $port = env('DB_PORT', '59736');
+    $name = env('DB_NAME', 'railway');
     $user = env('DB_USER', 'root');
-    $pass = env('DB_PASS', '');
+    $pass = env('DB_PASS', 'LGmXRnyfVgKQDDayHQmsxUTNdoxSGiLz');
 
     $dsn = "mysql:host={$host};port={$port};dbname={$name};charset=utf8mb4";
     $pdo = new PDO($dsn, $user, $pass, [
