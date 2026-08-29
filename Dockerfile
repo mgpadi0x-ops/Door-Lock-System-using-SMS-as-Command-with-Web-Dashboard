@@ -37,13 +37,13 @@ COPY .docker/startup.sh /usr/local/bin/startup.sh
 RUN chmod +x /usr/local/bin/startup.sh
 
 # Use supervisord to run both processes
-RUN apt-get install -y supervisor
-COPY .docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+# RUN apt-get install -y supervisor
+# COPY .docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 
 # Start services
-CMD ["supervisord", "-n"]
+#CMD ["supervisord", "-n"]
 # CMD service php8.2-fpm start && nginx -g
-# ["/usr/local/bin/startup.sh"]
+CMD ["/usr/local/bin/startup.sh"]
 
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
