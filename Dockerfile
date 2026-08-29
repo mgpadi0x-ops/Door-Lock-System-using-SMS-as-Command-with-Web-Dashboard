@@ -1,7 +1,7 @@
-# Build stage: dependencies and Composer #--no-install-recommends \
+# Build stage: dependencies and Composer #--no-install-recommends 
 FROM php:8.3-fpm AS php-builder
 
-RUN apt-get update && apt-get install -y nginx 
+RUN apt-get update && apt-get install -y nginx \
     git unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
