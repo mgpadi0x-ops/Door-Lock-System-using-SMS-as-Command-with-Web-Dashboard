@@ -94,11 +94,11 @@ function get_db(): PDO {
         return $pdo;
     }
 
-    $host = env('DB_HOST', 'mysql.railway.internal');
-    $port = env('DB_PORT', '3306');
-    $name = env('DB_NAME', 'railway');
-    $user = env('DB_USER', 'root');
-    $pass = env('DB_PASS', 'LGmXRnyfVgKQDDayHQmsxUTNdoxSGiLz');
+    $host = env('DB_HOST', '');
+    $port = env('DB_PORT', '');
+    $name = env('DB_NAME', '');
+    $user = env('DB_USER', '');
+    $pass = env('DB_PASS', '');
 
     $dsn = "mysql:host={$host};port={$port};dbname={$name};charset=utf8mb4";
     $pdo = new PDO($dsn, $user, $pass, [
