@@ -24,6 +24,7 @@
 
 require __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/enrollment.php';
+require_once __DIR__ . '/lib/mqtt.php';
 
 $autoload = __DIR__ . '/vendor/autoload.php';
 if (!is_file($autoload)) {
@@ -38,18 +39,15 @@ use PhpMqtt\Client\ConnectionSettings;
 $prefix = env('MQTT_TOPIC_PREFIX', 'devices');
 $deviceId = env('DEVICE_ID', 'front-door');
 
-$host = env('MQTT_HOST');
-$port = (int) env('MQTT_PORT', 8883);
-if (!$host) {
-    $parts = parse_url((string) env('MQTT_BROKER_URL', ''));
-    $host = $parts['host'] ?? 'localhost';
-    $port = $parts['port'] ?? $port;
-}
+$resolved = mqtt_resolve_host_port();
+$host = $resolved[0];
+$port = $resolved[1];
 
 $useTls = filter_var(env('MQTT_USE_TLS', 'true'), FILTER_VALIDATE_BOOLEAN);
 $settings = (new ConnectionSettings())
     ->setUseTls($useTls)
-    ->setKeepAliveInterval(60);
+    ->setKeepAliveInterval(60)
+    ->setConnectTimeout(10);
 
 if ($useTls) {
     $settings = $settings->setTlsVerifyPeer(true);
