@@ -44,9 +44,22 @@ function mqtt_resolve_host_port(): array {
     $host = env('MQTT_HOST');
     $port = (int) env('MQTT_PORT', 8883);
     if (!$host) {
-        $parts = parse_url((string) env('MQTT_BROKER_URL', ''));
-        $host = $parts['host'] ?? 'localhost';
-        $port = $parts['port'] ?? $port;
+        $brokerUrl = trim((string) env('MQTT_BROKER_URL', ''));
+        if ($brokerUrl !== '') {
+            // parse_url() treats a bare hostname as a path unless it has a
+            // scheme, which previously caused HiveMQ Cloud connections to
+            // silently fall back to localhost.
+            $parts = parse_url(
+                preg_match('/^[a-z][a-z0-9+.-]*:\/\//i', $brokerUrl)
+                    ? $brokerUrl
+                    : 'mqtt://' . $brokerUrl
+            );
+            $host = $parts['host'] ?? $brokerUrl;
+            $port = $parts['port'] ?? $port;
+        }
+    }
+    if (!$host) {
+        $host = 'localhost';
     }
     return [$host, $port];
 }
