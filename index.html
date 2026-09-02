@@ -64,9 +64,11 @@
           <h2>Quick mode </h2>
         </div>
         <div class="overview-mode-buttons">
-          <button class="btn mode-normal" data-mode="NORMAL">NORMAL</button>
-          <button class="btn mode-lockdown" data-mode="LOCKDOWN">LOCKDOWN</button>
-          <button class="btn mode-maintenance" data-mode="MAINTENANCE">MAINTENANCE</button>
+          <button class="btn" data-mode="LOCK">LOCK</button>
+          <button class="btn" data-mode="UNLOCK">UNLOCK</button>
+          <button class="btn" data-mode="ADMIN">ADMIN</button>
+          <button class="btn" data-mode="AUTHORIZED">AUTHORIZED</button>
+          <button class="btn" data-mode="GUEST">GUEST</button>
         </div>
         <div id="overviewCommandFeedback" class="helptext"></div>
       </div>
@@ -84,17 +86,6 @@
       <div class="topbar"><h1>Allow List</h1></div>
 
       <div class="panel">
-        <h2>Enroll allowed user</h2>
-        <p class="helptext">Add as many people as needed. Each person stays Unenrolled until the fingerprint scanner confirms enrollment.</p>
-        <form id="addEmployeeForm">
-          <div class="field"><label for="empName">Name</label><input id="empName" required /></div>
-          <div class="field"><label for="empRole">Role (optional)</label><input id="empRole" /></div>
-          <button id="addUserBtn" class="btn primary" type="submit">Add user</button>
-          <div id="enrollmentFeedback" class="helptext"></div>
-        </form>
-      </div>
-
-      <div class="panel">
         <h2>Allowed users</h2>
         <table>
           <thead><tr><th>Name</th><th>Role</th><th>Status</th><th></th></tr></thead>
@@ -102,18 +93,6 @@
         </table>
       </div>
 
-      <div id="enrollmentModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="enrollmentModalTitle">
-        <div class="modal-card">
-          <h2 id="enrollmentModalTitle">User added to Allow List</h2>
-          <p id="enrollmentModalText" class="helptext"></p>
-          <div id="enrollmentModalError" class="error-text hidden"></div>
-          <div class="btn-row modal-actions">
-            <button id="continueScanBtn" class="btn primary" type="button">Continue scanning</button>
-            <button id="scanLaterBtn" class="btn" type="button">Scan later</button>
-            <button id="cancelEnrollmentBtn" class="btn" type="button">Cancel</button>
-          </div>
-        </div>
-      </div>
     </section>
 
     <!-- ---------- Mode & Guest ---------- -->
@@ -123,25 +102,28 @@
       <div class="panel">
         <h2>Switch mode</h2>
         <div class="btn-row">
-          <button class="btn" data-mode="NORMAL">NORMAL</button>
-          <button class="btn danger" data-mode="LOCKDOWN">LOCKDOWN</button>
-          <button class="btn" data-mode="MAINTENANCE">MAINTENANCE</button>
+          <button class="btn" data-mode="LOCK">LOCK</button>
+          <button class="btn" data-mode="UNLOCK">UNLOCK</button>
+          <button class="btn" data-mode="ADMIN">ADMIN</button>
+          <button class="btn" data-mode="AUTHORIZED">AUTHORIZED</button>
+          <button class="btn" data-mode="GUEST">GUEST</button>
         </div>
       </div>
 
       <div class="panel">
         <h2>Guest access window</h2>
-        <p class="helptext">Door stays unlocked for the whole window by default. Check the box below for a single-entry visitor instead.</p>
+        <p class="helptext">Guest mode keeps the door passively unlocked for a timed or scheduled window.</p>
         <form id="guestForm">
           <div class="grid-2">
-            <div class="field"><label for="guestMinutes">Duration (minutes)</label><input id="guestMinutes" type="number" min="1" value="30" required /></div>
             <div class="field">
-              <label for="guestRelock">Behavior</label>
-              <select id="guestRelock">
-                <option value="false">Stay unlocked for full window</option>
-                <option value="true">Relock after first entry</option>
+              <label for="guestType">Window type</label>
+              <select id="guestType">
+                <option value="timed">Timed window</option>
+                <option value="scheduled">Scheduled window</option>
               </select>
             </div>
+            <div class="field" id="guestMinutesField"><label for="guestMinutes">Duration (minutes)</label><input id="guestMinutes" type="number" min="1" value="30" /></div>
+            <div class="field" id="guestScheduleField"><label for="guestSchedule">Schedule (UTC JSON)</label><input id="guestSchedule" placeholder='[{"start":"2026-09-02T12:00:00Z","end":"2026-09-02T13:00:00Z"}]' /></div>
           </div>
           <button class="btn primary" type="submit">Start guest window</button>
         </form>
