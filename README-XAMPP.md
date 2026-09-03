@@ -103,9 +103,11 @@ auto-detect their own base path from the URL.
 
 1. Open `http://localhost/phpmyadmin`.
 2. Create a new database, e.g. `door_lock`.
-3. Open its **Import** tab, choose `schema.sql` from this project, click
-   **Go**. This creates the five tables (`employees`, `admins`,
-   `access_log`, `sms_log`, `device_status`) — no seed data yet.
+4. Open its **Import** tab, choose `schema.sql` from this project, click
+  **Go**. This creates all application tables, including `device_commands`
+  and `auth_login_attempts` — no seed data yet. For an existing database,
+  apply `migrations/001_device_commands_and_modes.sql` and
+  `migrations/002_auth_hardening.sql` as well.
 
 ## 5. Configure `.env`
 
@@ -137,9 +139,11 @@ Visit the site (`http://localhost/` or your subfolder URL). Because the
 `admins` table is empty, the first request auto-creates one admin from
 `SEED_ADMIN_*` in `.env` (mirrors the original's first-run seed).
 
-Log in with that username/password. Dashboard login uses the username and
-password only; phone numbers are managed separately from the Admins page
-for SMS policy and contact purposes.
+Log in with that username/password, or use the admin phone number in place
+of the username. If an admin has an MFA secret configured, an authenticator
+code is also required. A phone number can recover the dashboard username,
+but never reveals or resets a password by itself. Password recovery requires
+the admin's configured authenticator code.
 
 ## 7. The MQTT listener (only needed for a real device)
 
