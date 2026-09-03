@@ -123,7 +123,12 @@
               </select>
             </div>
             <div class="field" id="guestMinutesField"><label for="guestMinutes">Duration (minutes)</label><input id="guestMinutes" type="number" min="1" value="30" /></div>
-            <div class="field" id="guestScheduleField"><label for="guestSchedule">Schedule (UTC JSON)</label><input id="guestSchedule" placeholder='[{"start":"2026-09-02T12:00:00Z","end":"2026-09-02T13:00:00Z"}]' /></div>
+            <div class="field" id="guestScheduleField">
+              <label for="guestScheduleStart">Start date and time</label>
+              <input id="guestScheduleStart" type="datetime-local" />
+              <label for="guestScheduleEnd">End date and time</label>
+              <input id="guestScheduleEnd" type="datetime-local" />
+            </div>
           </div>
           <button class="btn primary" type="submit">Start guest window</button>
         </form>
