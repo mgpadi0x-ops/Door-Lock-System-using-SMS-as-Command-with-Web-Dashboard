@@ -38,6 +38,26 @@ function showApp() {
   switchView('overview');
 }
 
+function showWelcome(identifier) {
+  const modal = document.getElementById('welcomeModal');
+  document.getElementById('welcomeMessage').textContent = `You are signed in as ${identifier}. Your door lock dashboard is ready.`;
+  modal.classList.remove('hidden');
+  document.getElementById('welcomeContinueBtn').focus();
+}
+
+function hideWelcome() {
+  document.getElementById('welcomeModal').classList.add('hidden');
+}
+
+function showLogoutConfirmation() {
+  document.getElementById('logoutModal').classList.remove('hidden');
+  document.getElementById('cancelLogoutBtn').focus();
+}
+
+function hideLogoutConfirmation() {
+  document.getElementById('logoutModal').classList.add('hidden');
+}
+
 // ============================================================
 // Login flow
 // ============================================================
@@ -52,15 +72,55 @@ function wireLoginForms() {
     const password = document.getElementById('loginPassword').value;
 
     try {
-      const result = await apiFetch('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+      const totp = document.getElementById('loginTotp').value.trim();
+      const result = await apiFetch('/auth/login', { method: 'POST', body: JSON.stringify({ username, password, totp }) });
       Auth.setToken(result.token);
       showApp();
+      showWelcome(username);
     } catch (err) {
       showError('loginError', err.message);
     }
   });
 
-  document.getElementById('logoutBtn').addEventListener('click', () => {
+  document.getElementById('recoverUsernameForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const resultEl = document.getElementById('recoverUsernameResult');
+    resultEl.textContent = '';
+    try {
+      const result = await apiFetch('/auth/recover-username', {
+        method: 'POST',
+        body: JSON.stringify({ phone: document.getElementById('recoverPhone').value.trim() }),
+      });
+      resultEl.textContent = `Username: ${result.username}`;
+    } catch (err) {
+      resultEl.textContent = err.message;
+    }
+  });
+
+  document.getElementById('resetPasswordForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const resultEl = document.getElementById('resetPasswordResult');
+    resultEl.textContent = '';
+    try {
+      await apiFetch('/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: document.getElementById('resetPhone').value.trim(),
+          password: document.getElementById('resetPassword').value,
+          totp: document.getElementById('resetTotp').value.trim(),
+        }),
+      });
+      resultEl.textContent = 'Password reset. Sign in with your phone or username.';
+    } catch (err) {
+      resultEl.textContent = err.message;
+    }
+  });
+
+  document.getElementById('welcomeContinueBtn').addEventListener('click', hideWelcome);
+
+  document.getElementById('logoutBtn').addEventListener('click', showLogoutConfirmation);
+  document.getElementById('cancelLogoutBtn').addEventListener('click', hideLogoutConfirmation);
+  document.getElementById('confirmLogoutBtn').addEventListener('click', () => {
     Auth.clearToken();
     clearInterval(overviewPollTimer);
     window.location.reload();
