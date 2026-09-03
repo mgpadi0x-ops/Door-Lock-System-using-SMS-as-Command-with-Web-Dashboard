@@ -109,7 +109,7 @@ function wireOverview() {
         switchView('mode');
         return;
       }
-      sendModeCommand(btn.dataset.mode);
+      sendModeCommand(btn.dataset.mode, btn.dataset.mode === 'AUTHORIZED' ? selectedAuthorizedSlots() : {});
     });
   });
 }
@@ -211,11 +211,13 @@ function renderEmployees(employees) {
   const body = document.getElementById('employeeTableBody');
   body.innerHTML = employees.map((emp) => `
     <tr>
-      <td>${escapeHtml(emp.name)}</td>
-      <td>${escapeHtml(emp.role || '—')}</td>
+      <td><input type="checkbox" class="authorized-user" data-slots="${escapeHtml(emp.fingerprint_slots || JSON.stringify(emp.fingerprint_slot ? [Number(emp.fingerprint_slot)] : []))}" ${emp.status === 'active' ? 'checked' : ''} ${emp.fingerprint_slot ? '' : 'disabled'} aria-label="Allow ${escapeHtml(emp.name)}"></td>
+      <td><input class="user-name" value="${escapeHtml(emp.name)}" data-id="${escapeHtml(emp.id)}"></td>
+      <td><input class="user-role" value="${escapeHtml(emp.role || 'AUTHORIZED')}" data-id="${escapeHtml(emp.id)}"></td>
       <td><span class="badge ${emp.status === 'active' ? 'ok' : 'bad'}">${emp.status === 'inactive' ? 'Inactive' : 'Active'}</span></td>
       <td>
         <button class="btn" data-action="toggle" data-id="${escapeHtml(emp.id)}" data-status="${emp.status}">${emp.status === 'active' ? 'Deactivate' : 'Reactivate'}</button>
+        <button class="btn" data-action="save" data-id="${escapeHtml(emp.id)}">Save</button>
         <button class="btn danger" data-action="delete" data-id="${escapeHtml(emp.id)}">Delete</button>
       </td>
     </tr>
@@ -248,6 +250,25 @@ function renderEmployees(employees) {
       }
     });
   });
+
+  body.querySelectorAll('button[data-action="save"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const row = btn.closest('tr');
+      try {
+        await apiFetch(`/employees/${encodeURIComponent(btn.dataset.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: row.querySelector('.user-name').value.trim(),
+            role: row.querySelector('.user-role').value.trim(),
+            status: row.querySelector('button[data-action="toggle"]').dataset.status,
+          }),
+        });
+        btn.textContent = 'Saved';
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  });
 }
 
 // ============================================================
@@ -257,7 +278,7 @@ function renderEmployees(employees) {
 function wireModeAndGuest() {
   document.querySelectorAll('#view-mode button[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.mode !== 'GUEST') sendModeCommand(btn.dataset.mode);
+      if (btn.dataset.mode !== 'GUEST') sendModeCommand(btn.dataset.mode, selectedAuthorizedSlots());
     });
   });
 
@@ -296,6 +317,14 @@ function wireModeAndGuest() {
   });
 }
 
+function selectedAuthorizedSlots() {
+  return {
+    allowed_slots: Array.from(document.querySelectorAll('.authorized-user:checked'))
+      .flatMap((input) => { try { return JSON.parse(input.dataset.slots); } catch (_) { return []; } })
+      .map(Number).filter((slot) => slot > 0),
+  };
+}
+
 async function loadSingleDevice() {
   try {
     const devices = await apiFetch('/devices');
@@ -309,6 +338,16 @@ async function sendModeCommand(mode, extra = {}) {
   const overviewVisible = !document.getElementById('view-overview').classList.contains('hidden');
   const feedback = document.getElementById(overviewVisible ? 'overviewCommandFeedback' : 'commandFeedback');
   if (!activeDeviceId) await loadSingleDevice();
+  if (mode === 'AUTHORIZED' && !document.querySelector('.authorized-user')) {
+    try {
+      const employees = await apiFetch('/employees');
+      extra = { allowed_slots: employees.filter((employee) => employee.status === 'active' && employee.fingerprint_slot)
+        .map((employee) => Number(employee.fingerprint_slot)) };
+    } catch (err) {
+      feedback.textContent = `Unable to load authorized users: ${err.message}`;
+      return;
+    }
+  }
   const deviceId = activeDeviceId;
   if (!deviceId) { feedback.textContent = 'No device selected.'; return; }
   feedback.className = 'feedback helptext pending';
