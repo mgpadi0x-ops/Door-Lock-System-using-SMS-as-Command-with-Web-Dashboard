@@ -521,15 +521,24 @@ tbody tr:hover { background: rgba(69,184,232,.045); }
     max-width: 100%;
     padding: 9px 12px;
     gap: 3px;
-    overflow-x: auto;
+    overflow-x: hidden;
     overflow-y: hidden;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    align-items: center;
   }
-  .brand { display: flex; flex: 0 0 auto; border: 0; margin: 0; padding: 0 8px 0 0; min-width: 180px; }
+  .brand {
+    display: flex;
+    flex: 0 0 100%;
+    width: 100%;
+    border: 0;
+    margin: 0;
+    padding: 0 0 7px;
+    min-width: 0;
+  }
   .brand-logo { width: 32px; height: 32px; flex-basis: 32px; }
   .brand-copy strong { font-size: 11px; }
   .brand-copy small, .nav-label { display: none; }
-  .nav-item { flex: 0 0 auto; width: auto; white-space: nowrap; padding: 9px 11px; }
+  .nav-item { flex: 1 1 auto; width: auto; min-width: 0; white-space: nowrap; padding: 9px 8px; justify-content: center; }
   .nav-item#logoutBtn { margin-left: 0; }
   .main { padding: 25px 16px 50px; }
 }
