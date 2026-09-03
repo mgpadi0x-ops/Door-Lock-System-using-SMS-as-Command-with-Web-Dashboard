@@ -104,25 +104,6 @@ function wireLoginForms() {
     }
   });
 
-  document.getElementById('resetPasswordForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const resultEl = document.getElementById('resetPasswordResult');
-    resultEl.textContent = '';
-    try {
-      await apiFetch('/auth/reset-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          phone: document.getElementById('resetPhone').value.trim(),
-          password: document.getElementById('resetPassword').value,
-          totp: document.getElementById('resetTotp').value.trim(),
-        }),
-      });
-      resultEl.textContent = 'Password reset. Sign in with your phone or username.';
-    } catch (err) {
-      resultEl.textContent = err.message;
-    }
-  });
-
   document.getElementById('welcomeContinueBtn').addEventListener('click', hideWelcome);
 
   document.getElementById('logoutBtn').addEventListener('click', showLogoutConfirmation);
