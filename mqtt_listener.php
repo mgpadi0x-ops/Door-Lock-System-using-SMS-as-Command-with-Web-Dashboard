@@ -31,6 +31,37 @@ if (!function_exists('env')) {
     }
 }
 
+if (!function_exists('now_utc')) {
+    function now_utc(): string {
+        return gmdate('Y-m-d H:i:s');
+    }
+}
+
+if (!function_exists('get_db')) {
+    function get_db(): PDO {
+        static $pdo = null;
+        if ($pdo instanceof PDO) {
+            return $pdo;
+        }
+
+        $dsn = sprintf(
+            'mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4',
+            env('DB_HOST', 'localhost'),
+            env('DB_PORT', '3306'),
+            env('DB_NAME', '')
+        );
+        $pdo = new PDO($dsn, env('DB_USER', ''), env('DB_PASS', ''), [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        if (function_exists('seed_first_admin_if_needed')) {
+            seed_first_admin_if_needed($pdo);
+        }
+        return $pdo;
+    }
+}
+
 $autoload = __DIR__ . '/vendor/autoload.php';
 if (!is_file($autoload)) {
     fwrite(STDERR, "vendor/autoload.php not found. Run \"composer require php-mqtt/client\" in this folder first.\n");
