@@ -40,6 +40,25 @@ if (JWT_SECRET === '') {
 
 function now_utc(): string { return gmdate('Y-m-d H:i:s'); }
 
+function parse_duration_to_seconds($value, int $default): int {
+    if ($value === null || $value === '') return $default;
+    if (is_numeric($value)) return (int) $value;
+    if (preg_match('/^(\d+)\s*([smhd])$/i', trim((string) $value), $matches)) {
+        $number = (int) $matches[1];
+        switch (strtolower($matches[2])) {
+            case 's': return $number;
+            case 'm': return $number * 60;
+            case 'h': return $number * 3600;
+            case 'd': return $number * 86400;
+        }
+    }
+    return $default;
+}
+
+function jwt_expires_in_seconds(): int {
+    return parse_duration_to_seconds(env('JWT_EXPIRES_IN', '8h'), 8 * 3600);
+}
+
 function get_db(): PDO {
     static $pdo = null;
     if ($pdo !== null) return $pdo;
