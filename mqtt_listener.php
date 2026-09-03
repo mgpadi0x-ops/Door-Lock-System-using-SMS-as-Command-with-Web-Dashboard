@@ -250,46 +250,65 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
     $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
 }
 
-$clientId = env('MQTT_CLIENT_ID', 'door-lock-backend');
-$mqtt = new MqttClient($host, $port, $clientId);
 $pdo = get_db();
+$clientId = env('MQTT_CLIENT_ID', 'door-lock-backend');
+$reconnectDelay = max(1, (int) env('MQTT_RECONNECT_DELAY', 5));
 
-echo "[mqtt] Connecting to {$host}:{$port} ...\n";
-$mqtt->connect($settings, true);
-echo "[mqtt] Connected. Listening on {$prefix}/{$deviceId}/status and {$prefix}/{$deviceId}/events ...\n";
+while (true) {
+    $mqtt = new MqttClient($host, $port, $clientId);
 
-$mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message) use ($pdo, $deviceId) {
-    $payload = json_decode($message, true);
-    if (!is_array($payload)) {
-        fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
-        return;
-    }
     try {
-        mqtt_upsert_status($pdo, $deviceId, $payload);
+        echo "[mqtt] Connecting to {$host}:{$port} ...\n";
+        $mqtt->connect($settings, true);
+        echo "[mqtt] Connected. Listening on {$prefix}/{$deviceId}/status and {$prefix}/{$deviceId}/events ...\n";
+
+        $mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message) use ($pdo, $deviceId) {
+            $payload = json_decode($message, true);
+            if (!is_array($payload)) {
+                fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
+                return;
+            }
+            try {
+                mqtt_upsert_status($pdo, $deviceId, $payload);
+            } catch (\Throwable $e) {
+                fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$e->getMessage()}\n");
+            }
+        }, 1);
+
+        $mqtt->subscribe("{$prefix}/{$deviceId}/events", function (string $topic, string $message) use ($pdo, $mqtt, $prefix, $deviceId) {
+            $payload = json_decode($message, true);
+            if (!is_array($payload)) {
+                fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
+                return;
+            }
+            // A device may publish a single event object or a batch array.
+            $events = is_list_array($payload) ? $payload : [$payload];
+            foreach ($events as $evt) {
+                if (!is_array($evt)) {
+                    continue;
+                }
+                try {
+                    mqtt_handle_event($pdo, $mqtt, $prefix, $deviceId, $evt);
+                } catch (\Throwable $e) {
+                    fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$e->getMessage()}\n");
+                }
+            }
+        }, 1);
+
+        $mqtt->loop(true);
+        $mqtt->disconnect();
+        echo "[mqtt] Disconnected cleanly. Reconnecting in {$reconnectDelay}s ...\n";
     } catch (\Throwable $e) {
-        fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$e->getMessage()}\n");
-    }
-}, 1);
-
-$mqtt->subscribe("{$prefix}/{$deviceId}/events", function (string $topic, string $message) use ($pdo, $mqtt, $prefix, $deviceId) {
-    $payload = json_decode($message, true);
-    if (!is_array($payload)) {
-        fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
-        return;
-    }
-    // A device may publish a single event object or a batch array.
-    $events = is_list_array($payload) ? $payload : [$payload];
-    foreach ($events as $evt) {
-        if (!is_array($evt)) {
-            continue;
+        fwrite(STDERR, "[mqtt] Connection lost: {$e->getMessage()}\n");
+        if ($mqtt->isConnected()) {
+            try {
+                $mqtt->disconnect();
+            } catch (\Throwable $disconnectError) {
+                fwrite(STDERR, "[mqtt] Failed to close the MQTT connection: {$disconnectError->getMessage()}\n");
+            }
         }
-        try {
-            mqtt_handle_event($pdo, $mqtt, $prefix, $deviceId, $evt);
-        } catch (\Throwable $e) {
-            fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$e->getMessage()}\n");
-        }
+        fwrite(STDERR, "[mqtt] Retrying in {$reconnectDelay}s ...\n");
     }
-}, 1);
 
-$mqtt->loop(true);
-$mqtt->disconnect();
+    sleep($reconnectDelay);
+}
