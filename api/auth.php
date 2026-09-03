@@ -33,6 +33,13 @@ function auth_login(): void {
     $admin = $stmt->fetch();
 
     $passwordOk = $admin && $admin['password_hash'] && password_verify($password, $admin['password_hash']);
+    if ($passwordOk && $admin && !empty($admin['mfa_secret']) && !$totp) {
+        auth_record_attempt($pdo, $rateKey, false);
+        json_response([
+            'error' => 'Enter the authenticator code sent to your phone or authenticator app.',
+            'code' => 'AUTHENTICATOR_REQUIRED',
+        ], 401);
+    }
     $mfaOk = !$admin || empty($admin['mfa_secret']) || totp_verify($totp, $admin['mfa_secret']);
     if (!$passwordOk || !$mfaOk) {
         auth_record_attempt($pdo, $rateKey, false);
