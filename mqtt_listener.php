@@ -167,22 +167,51 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
     // Command acknowledgements are idempotent and never claim physical success
     // until the device reports the resulting lock state in a status message.
     $commandId = $payload['command_id'] ?? null;
-    if ($commandId && in_array($eventType, ['command_ack', 'command_failed'], true)) {
-        $status = $eventType === 'command_ack' ? 'pending' : 'failed';
+    if ($commandId && in_array($eventType, ['command_ack', 'command_applied', 'command_failed'], true)) {
+        $status = $eventType === 'command_failed' ? 'failed' : 'confirmed';
         $stmt = $pdo->prepare("UPDATE device_commands SET status=?, acknowledged_at=?, failure_reason=?
           WHERE command_id=? AND device_id=? AND status='pending'");
         $stmt->execute([$status, now_utc(), $payload['reason'] ?? null, $commandId, $deviceId]);
+        if ($status === 'confirmed') {
+            $command = $pdo->prepare('SELECT command_code, payload FROM device_commands WHERE command_id=? AND device_id=?');
+            $command->execute([$commandId, $deviceId]);
+            $commandRow = $command->fetch();
+            if ($commandRow && $commandRow['command_code'] === 'DELETE_USER') {
+                $deletePayload = json_decode($commandRow['payload'], true);
+                if (!empty($deletePayload['employee_id'])) {
+                    $pdo->prepare('DELETE FROM employees WHERE id=?')->execute([$deletePayload['employee_id']]);
+                }
+            }
+            if ($commandRow && $commandRow['command_code'] === 'UPDATE_USER') {
+                $updatePayload = json_decode($commandRow['payload'], true);
+                if (!empty($updatePayload['employee_id'])) {
+                    $pdo->prepare('UPDATE employees SET name=?, role=?, status=? WHERE id=?')->execute([
+                        $updatePayload['name'] ?? '',
+                        $updatePayload['role'] ?? 'AUTHORIZED',
+                        !empty($updatePayload['active']) ? 'active' : 'inactive',
+                        $updatePayload['employee_id'],
+                    ]);
+                }
+            }
+        }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
 
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
-        $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
+            $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
         $name = trim((string)($payload['name'] ?? ''));
         if ($employeeId && $name !== '') {
             $stmt = $pdo->prepare('INSERT INTO employees (id,name,role,status,created_at) VALUES (?,?,?,?,?)
               ON DUPLICATE KEY UPDATE name=VALUES(name), role=VALUES(role), status=VALUES(status)');
-            $stmt->execute([$employeeId, $name, $payload['role'] ?? null, 'active', now_utc()]);
+            $stmt->execute([$employeeId, $name, $payload['role'] ?? 'AUTHORIZED', 'active', now_utc()]);
+            if (isset($payload['fingerprint_slot'])) {
+                $slots = isset($payload['fingerprint_slots']) && is_array($payload['fingerprint_slots'])
+                    ? array_values(array_map('intval', $payload['fingerprint_slots']))
+                    : [(int)$payload['fingerprint_slot']];
+                $slot = $pdo->prepare('UPDATE employees SET fingerprint_slot = ?, fingerprint_slots = ? WHERE id = ?');
+                $slot->execute([$slots[0], json_encode($slots), $employeeId]);
+            }
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
