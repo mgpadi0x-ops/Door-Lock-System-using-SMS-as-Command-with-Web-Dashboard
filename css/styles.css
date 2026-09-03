@@ -317,6 +317,11 @@ tr:last-child td { border-bottom: none; }
   border-radius: var(--radius);
   padding: 8px 14px;
   cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(7, 17, 31, 0.2);
 }
 .btn:hover { border-color: var(--accent-wire); }
 .btn:disabled { cursor: wait; opacity: 0.55; }
@@ -341,11 +346,12 @@ tr:last-child td { border-bottom: none; }
 
 .login-card {
   width: min(340px, calc(100vw - 32px));
-  background: var(--bg-panel);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius);
-  padding: 28px;
+  background: linear-gradient(180deg, rgba(15, 33, 52, 0.98), rgba(8, 22, 34, 0.98));
+  border: 1px solid rgba(69, 184, 232, 0.22);
+  border-radius: 12px;
+  padding: 26px 22px 22px;
   overflow: hidden;
+  box-shadow: 0 24px 44px rgba(0, 0, 0, 0.24);
 }
 
 .login-logo-wrap {
@@ -369,8 +375,36 @@ tr:last-child td { border-bottom: none; }
 }
 
 .login-card h1 { font-family: var(--font-mono); font-size: 16px; margin-bottom: 4px; text-align: center; }
-.login-card .helptext { margin-bottom: 18px; text-align: center; }
+.login-card .helptext { margin-bottom: 18px; text-align: center; color: var(--text-muted); }
+.login-card form { display: flex; flex-direction: column; gap: 10px; }
+.forgot-toggle {
+  display: block;
+  width: auto;
+  margin: 18px auto 0;
+  padding: 4px 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--accent-wire);
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+.forgot-toggle:hover { color: var(--text-primary); }
+.credential-recovery { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-hairline); }
+.credential-recovery form:last-child { margin-bottom: 0; }
 
+.secret-box {
+  font-family: var(--font-mono);
+  background: var(--bg-void);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius);
+  padding: 10px;
+  word-break: break-all;
+  font-size: 12px;
+  margin-bottom: 14px;
+}
 
 /* ---------- Utility ---------- */
 
@@ -385,15 +419,17 @@ tr:last-child td { border-bottom: none; }
   display: grid;
   place-items: center;
   padding: 18px;
-  background: rgba(14, 17, 19, 0.78);
+  background: rgba(4, 12, 20, 0.72);
+  backdrop-filter: blur(3px);
 }
 
 .modal-card {
   width: min(440px, 100%);
-  background: var(--bg-panel);
-  border: 1px solid var(--accent-wire);
-  border-radius: var(--radius);
-  padding: 24px;
+  background: linear-gradient(145deg, rgba(16, 38, 61, 0.96), rgba(9, 24, 40, 0.98));
+  border: 1px solid rgba(69, 184, 232, 0.28);
+  border-radius: 12px;
+  padding: 24px 22px 20px;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.28);
 }
 
 .modal-card h2 { color: var(--text-primary); margin-bottom: 10px; }
@@ -427,6 +463,23 @@ body {
   background: var(--bg-void);
   background-image: radial-gradient(circle at 75% -10%, rgba(39, 117, 161, .18), transparent 34%),
     linear-gradient(135deg, rgba(255,255,255,.015), transparent 42%);
+}
+
+.login-card,
+.modal-card {
+  background: linear-gradient(145deg, rgba(16, 38, 61, 0.96), rgba(9, 24, 40, 0.98));
+  border: 1px solid rgba(69, 184, 232, 0.25);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.22);
+}
+
+.login-card {
+  padding: 28px 26px 22px;
+  border-radius: 12px;
+}
+
+.modal-card {
+  border-radius: 12px;
+  padding: 24px 20px 18px;
 }
 
 .app-shell { grid-template-columns: 248px minmax(0, 1fr); }
