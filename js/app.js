@@ -7,7 +7,6 @@
 
 let overviewPollTimer = null;
 let activeDeviceId = null;
-const enrollmentPollTimers = new Map();
 
 // ============================================================
 // Bootstrapping
@@ -87,8 +86,6 @@ function switchView(name) {
   });
 
   clearInterval(overviewPollTimer);
-  enrollmentPollTimers.forEach((timer) => clearInterval(timer));
-  enrollmentPollTimers.clear();
 
   // Load fresh data every time a view is opened.
   if (name === 'overview') { loadOverview(); overviewPollTimer = setInterval(loadOverview, 10000); }
@@ -150,6 +147,7 @@ function renderDeviceCards(devices) {
       </div>
       <div class="stat-row"><span class="stat-label">Mode</span><span class="stat-value mode-${d.mode}">${d.mode}</span></div>
       <div class="stat-row"><span class="stat-label">Physical lock state</span><span class="stat-value">${escapeHtml(d.lock_state || 'UNKNOWN')}</span></div>
+      ${d.last_command ? `<div class="stat-row"><span class="stat-label">Last command</span><span class="stat-value">${escapeHtml(d.last_command.status)}${d.last_command.failure_reason ? `: ${escapeHtml(d.last_command.failure_reason)}` : ''}</span></div>` : ''}
       ${d.mode === 'GUEST' && d.guest_until ? `<div class="stat-row"><span class="stat-label">Guest window ends</span><span class="stat-value">${formatTime(d.guest_until)}</span></div>` : ''}
       <div class="stat-row"><span class="stat-label">Battery</span><span class="stat-value">${d.battery != null ? d.battery + '%' : '—'}</span></div>
       <div class="stat-row"><span class="stat-label">Offline queue depth</span><span class="stat-value">${d.queue_depth ?? 0}</span></div>
@@ -186,87 +184,6 @@ function logSummary(r) {
 // ============================================================
 
 function wireUsers() {
-  let currentEnrollment = null;
-  const modal = document.getElementById('enrollmentModal');
-  const modalText = document.getElementById('enrollmentModalText');
-  const modalError = document.getElementById('enrollmentModalError');
-
-  const closeModal = () => modal.classList.add('hidden');
-  const showScanLater = () => {
-    modalText.textContent = 'The user is marked Unenrolled. Open Allow List, choose this user, and press Continue scanning when the door device is online. Place the same finger on the scanner until the device confirms enrollment.';
-    document.getElementById('continueScanBtn').classList.add('hidden');
-    document.getElementById('scanLaterBtn').textContent = 'Close';
-  };
-
-  const openEnrollmentModal = (enrollment) => {
-    currentEnrollment = enrollment;
-    modalText.textContent = `${enrollment.name} is Unenrolled. Continue only when the device is online and the user is ready to scan.`;
-    modalError.classList.add('hidden');
-    document.getElementById('continueScanBtn').classList.remove('hidden');
-    document.getElementById('scanLaterBtn').textContent = 'Scan later';
-    modal.classList.remove('hidden');
-  };
-
-  document.addEventListener('resume-enrollment', (event) => openEnrollmentModal(event.detail));
-
-  document.getElementById('cancelEnrollmentBtn').addEventListener('click', () => {
-    currentEnrollment = null;
-    closeModal();
-  });
-
-  document.getElementById('scanLaterBtn').addEventListener('click', () => {
-    if (document.getElementById('scanLaterBtn').textContent === 'Close') closeModal();
-    else showScanLater();
-  });
-
-  document.getElementById('continueScanBtn').addEventListener('click', async () => {
-    if (!currentEnrollment) return;
-    modalError.classList.add('hidden');
-    try {
-      await apiFetch(`/employees/enrollment/${encodeURIComponent(currentEnrollment.enrollment_id)}/start`, { method: 'POST' });
-      closeModal();
-      startEnrollmentPolling(currentEnrollment, document.getElementById('enrollmentFeedback'));
-    } catch (err) {
-      modalError.textContent = err.message;
-      modalError.classList.remove('hidden');
-    }
-  });
-
-  document.getElementById('addEmployeeForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = document.getElementById('empName').value.trim();
-    const role = document.getElementById('empRole').value.trim();
-    const feedback = document.getElementById('enrollmentFeedback');
-
-    try {
-      const enrollment = await apiFetch('/employees/enroll', {
-        method: 'POST',
-        body: JSON.stringify({ name, role }),
-      });
-      e.target.reset();
-      openEnrollmentModal(enrollment);
-      feedback.textContent = `${name} is waiting for biometric enrollment.`;
-      loadEmployees();
-    } catch (err) {
-      feedback.textContent = `Enrollment failed: ${err.message}`;
-    }
-  });
-
-  function startEnrollmentPolling(enrollment, feedback) {
-    feedback.textContent = 'Scanner ready. Place the finger on the scanner.';
-    const timer = setInterval(async () => {
-      const status = await apiFetch(`/employees/enrollment/${encodeURIComponent(enrollment.enrollment_id)}`);
-      if (status.status === 'completed' || status.status === 'failed') {
-        clearInterval(timer);
-        enrollmentPollTimers.delete(enrollment.enrollment_id);
-        feedback.textContent = status.status === 'completed'
-          ? `${enrollment.name} was enrolled successfully.`
-          : `${enrollment.name} was not enrolled. Try again when the scanner is ready.`;
-        loadEmployees();
-      }
-    }, 1500);
-    enrollmentPollTimers.set(enrollment.enrollment_id, timer);
-  }
 }
 
 async function loadEmployees() {
@@ -284,12 +201,10 @@ function renderEmployees(employees) {
     <tr>
       <td>${escapeHtml(emp.name)}</td>
       <td>${escapeHtml(emp.role || '—')}</td>
-      <td><span class="badge ${emp.status === 'active' ? 'ok' : emp.status === 'inactive' ? 'bad' : 'pending'}">${emp.status === 'unenrolled' ? 'Unenrolled' : emp.status === 'inactive' ? 'Inactive' : 'Active'}</span></td>
+      <td><span class="badge ${emp.status === 'active' ? 'ok' : 'bad'}">${emp.status === 'inactive' ? 'Inactive' : 'Active'}</span></td>
       <td>
-        ${emp.status === 'unenrolled'
-          ? `<button class="btn" data-action="resume-enrollment" data-enrollment-id="${escapeHtml(emp.enrollment_id)}" data-name="${escapeHtml(emp.name)}" data-role="${escapeHtml(emp.role || '')}" data-employee-id="${escapeHtml(emp.id)}">Continue scanning</button>`
-          : `<button class="btn" data-action="toggle" data-id="${escapeHtml(emp.id)}" data-status="${emp.status}">${emp.status === 'active' ? 'Deactivate' : 'Reactivate'}</button>`}
-        <button class="btn danger" data-action="delete" data-id="${escapeHtml(emp.id)}" data-enrollment-id="${escapeHtml(emp.enrollment_id || '')}">Delete</button>
+        <button class="btn" data-action="toggle" data-id="${escapeHtml(emp.id)}" data-status="${emp.status}">${emp.status === 'active' ? 'Deactivate' : 'Reactivate'}</button>
+        <button class="btn danger" data-action="delete" data-id="${escapeHtml(emp.id)}">Delete</button>
       </td>
     </tr>
   `).join('');
@@ -309,28 +224,12 @@ function renderEmployees(employees) {
     });
   });
 
-  body.querySelectorAll('button[data-action="resume-enrollment"]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.dispatchEvent(new CustomEvent('resume-enrollment', {
-        detail: {
-          enrollment_id: btn.dataset.enrollmentId,
-          employee_id: btn.dataset.employeeId,
-          name: btn.dataset.name,
-          role: btn.dataset.role || null,
-        },
-      }));
-    });
-  });
-
   body.querySelectorAll('button[data-action="delete"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const name = btn.closest('tr').querySelector('td').textContent.trim();
       if (!window.confirm(`Delete ${name} from the Allow List?`)) return;
       try {
-        const path = btn.dataset.enrollmentId
-          ? `/employees/enrollment/${encodeURIComponent(btn.dataset.enrollmentId)}`
-          : `/employees/${encodeURIComponent(btn.dataset.id)}`;
-        await apiFetch(path, { method: 'DELETE' });
+        await apiFetch(`/employees/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
         loadEmployees();
       } catch (err) {
         alert(err.message);
@@ -348,11 +247,27 @@ function wireModeAndGuest() {
     btn.addEventListener('click', () => sendModeCommand(btn.dataset.mode));
   });
 
+  const guestType = document.getElementById('guestType');
+  const minutesField = document.getElementById('guestMinutesField');
+  const scheduleField = document.getElementById('guestScheduleField');
+  const updateGuestFields = () => {
+    const scheduled = guestType.value === 'scheduled';
+    minutesField.classList.toggle('hidden', scheduled);
+    scheduleField.classList.toggle('hidden', !scheduled);
+  };
+  guestType.addEventListener('change', updateGuestFields);
+  updateGuestFields();
+
   document.getElementById('guestForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    const minutes = Number(document.getElementById('guestMinutes').value);
-    const relockAfterFirstEntry = document.getElementById('guestRelock').value === 'true';
-    sendModeCommand('GUEST', { minutes, relockAfterFirstEntry });
+    const scheduled = guestType.value === 'scheduled';
+    const minutes = scheduled ? null : Number(document.getElementById('guestMinutes').value);
+    let schedule = null;
+    const raw = document.getElementById('guestSchedule').value.trim();
+    if (scheduled) {
+      try { schedule = JSON.parse(raw); } catch (_) { document.getElementById('commandFeedback').textContent = 'Schedule must be valid JSON.'; return; }
+    }
+    sendModeCommand('GUEST', { minutes, schedule });
   });
 }
 
@@ -377,10 +292,28 @@ async function sendModeCommand(mode, extra = {}) {
       method: 'POST',
       body: JSON.stringify({ mode, ...extra }),
     });
-    feedback.textContent = `Sent: ${mode}${result.guest_until ? ` until ${formatTime(result.guest_until)}` : ''}`;
-    loadSingleDevice();
+    feedback.textContent = `Pending device confirmation: ${mode} (command ${result.command_id})`;
+    pollCommandConfirmation(deviceId, result.command_id, feedback, mode);
   } catch (err) {
     feedback.textContent = `Error: ${err.message}`;
+  }
+
+  function pollCommandConfirmation(deviceId, commandId, feedback, mode) {
+    let tries = 0;
+    const timer = setInterval(async () => {
+      if (++tries > 20) { clearInterval(timer); feedback.textContent = `Pending: ${mode}; no device confirmation yet.`; return; }
+      try {
+        const state = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
+        if (state.status === 'confirmed') {
+          clearInterval(timer);
+          feedback.textContent = `Confirmed by device: ${mode}. Physical state is updated from the next status report.`;
+          loadOverview();
+        } else if (state.status === 'failed') {
+          clearInterval(timer);
+          feedback.textContent = `Device command failed: ${state.failure_reason || 'unknown reason'}.`;
+        }
+      } catch (_) { /* retain pending state while the device is unavailable */ }
+    }, 1500);
   }
 }
 
