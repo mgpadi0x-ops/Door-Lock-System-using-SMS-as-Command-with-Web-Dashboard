@@ -1,7 +1,5 @@
 <?php
 // api/auth.php
-require_once __DIR__ . '/../lib/totp.php';
-
 function auth_record_attempt(PDO $pdo, string $identifier, bool $succeeded): void {
     $stmt = $pdo->prepare('INSERT INTO auth_login_attempts (identifier, succeeded, attempted_at) VALUES (?, ?, ?)');
     $stmt->execute([$identifier, $succeeded ? 1 : 0, now_utc()]);
@@ -58,34 +56,6 @@ function auth_recover_username(): void {
         json_response(['error' => 'No dashboard account found for that phone number'], 404);
     }
     json_response(['username' => $username]);
-}
-
-function auth_reset_password(): void {
-    $body = read_json_body();
-    $phone = trim((string) ($body['phone'] ?? ''));
-    $password = (string) ($body['password'] ?? '');
-    $totp = $body['totp'] ?? null;
-    if ($phone === '' || strlen($password) < 12) {
-        json_response(['error' => 'phone and a password of at least 12 characters are required'], 400);
-    }
-
-    $pdo = get_db();
-    $rateKey = 'reset:' . $phone;
-    if (auth_is_rate_limited($pdo, $rateKey)) {
-        json_response(['error' => 'Too many failed reset attempts. Try again later.'], 429);
-    }
-    $stmt = $pdo->prepare('SELECT phone, mfa_secret FROM admins WHERE phone = ? AND username IS NOT NULL');
-    $stmt->execute([$phone]);
-    $admin = $stmt->fetch();
-    if (!$admin || empty($admin['mfa_secret']) || !totp_verify($totp, $admin['mfa_secret'])) {
-        auth_record_attempt($pdo, $rateKey, false);
-        json_response(['error' => 'Phone recovery requires a valid authenticator code'], 401);
-    }
-
-    $stmt = $pdo->prepare('UPDATE admins SET password_hash = ?, token_version = token_version + 1 WHERE phone = ?');
-    $stmt->execute([password_hash($password, PASSWORD_BCRYPT, ['cost' => 12]), $phone]);
-    auth_record_attempt($pdo, $rateKey, true);
-    json_response(null, 204);
 }
 
 function auth_logout(array $admin): void {
