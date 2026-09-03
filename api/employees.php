@@ -94,7 +94,7 @@ function employees_get(string $id): void {
 }
 
 function employees_create(): void {
-    employees_enroll();
+    json_response(['error' => 'Users can only be enrolled locally by an authorized admin SMS'], 405);
 }
 
 function employees_update(string $id): void {
@@ -115,26 +115,71 @@ function employees_update(string $id): void {
         json_response(['error' => 'status must be "active" or "inactive"'], 400);
     }
 
-    $stmt = $pdo->prepare('UPDATE employees SET name = ?, role = ?, status = ? WHERE id = ?');
-    $stmt->execute([$name, $role, $status, $id]);
-
-    $stmt = $pdo->prepare('SELECT * FROM employees WHERE id = ?');
-    $stmt->execute([$id]);
-    json_response($stmt->fetch());
-}
-
-function employees_delete(string $id): void {
-    $pdo = get_db();
-    $stmt = $pdo->prepare('SELECT id FROM employees WHERE id = ?');
-    $stmt->execute([$id]);
-    if (!$stmt->fetch()) {
-        json_response(['error' => 'Employee not found'], 404);
+    if (empty($existing['fingerprint_slot'])) {
+        json_response(['error' => 'User has no synchronized fingerprint slot'], 409);
+    }
+    $fingerprintSlots = json_decode($existing['fingerprint_slots'] ?? '[]', true);
+    if (!is_array($fingerprintSlots) || count($fingerprintSlots) === 0) {
+        $fingerprintSlots = [(int)$existing['fingerprint_slot']];
+    }
+    $commandId = bin2hex(random_bytes(16));
+    $deviceId = single_device_id($pdo);
+    $payload = [
+        'type' => 'UPDATE_USER',
+        'command_id' => $commandId,
+        'employee_id' => $id,
+        'fingerprint_slot' => (int)$existing['fingerprint_slot'],
+        'fingerprint_slots' => array_values(array_map('intval', $fingerprintSlots)),
+        'name' => $name,
+        'role' => $role ?: 'AUTHORIZED',
+        'active' => $status === 'active',
+    ];
+    $stmt = $pdo->prepare('INSERT INTO device_commands
+        (command_id,device_id,command_code,payload,requested_by,requested_at)
+        VALUES (?,?,?,?,?,?)');
+    $stmt->execute([$commandId, $deviceId, 'UPDATE_USER', json_encode($payload), null, now_utc()]);
+    if (!mqtt_publish_command($deviceId, $payload)) {
+        $pdo->prepare("UPDATE device_commands SET status='failed', failure_reason=? WHERE command_id=?")
+            ->execute(['Device is offline or MQTT publish failed', $commandId]);
+        json_response(['error' => 'Device is offline; update remains unapplied'], 503);
     }
 
-    $stmt = $pdo->prepare('DELETE FROM employees WHERE id = ?');
+    json_response(['command_id' => $commandId, 'status' => 'pending']);
+}
+
+function employees_delete(string $id, array $authAdmin): void {
+    $pdo = get_db();
+    $stmt = $pdo->prepare('SELECT id, fingerprint_slot, fingerprint_slots FROM employees WHERE id = ?');
     $stmt->execute([$id]);
-    // Reminder: this only removes the dashboard record. Send a matching
-    // DELETE <emp_id> SMS (or dashboard command) to also remove the
-    // fingerprint from the sensor itself.
-    json_response(null, 204);
+    $employee = $stmt->fetch();
+    if (!$employee) {
+        json_response(['error' => 'Employee not found'], 404);
+    }
+    if (!$employee['fingerprint_slot']) {
+        json_response(['error' => 'User has no synchronized fingerprint slot'], 409);
+    }
+    $fingerprintSlots = json_decode($employee['fingerprint_slots'] ?? '[]', true);
+    if (!is_array($fingerprintSlots) || count($fingerprintSlots) === 0) {
+        $fingerprintSlots = [(int)$employee['fingerprint_slot']];
+    }
+    $commandId = bin2hex(random_bytes(16));
+    $payload = [
+        'type' => 'DELETE_USER',
+        'command_id' => $commandId,
+        'employee_id' => $id,
+        'fingerprint_slot' => (int)$employee['fingerprint_slot'],
+        'fingerprint_slots' => array_values(array_map('intval', $fingerprintSlots)),
+    ];
+    $stmt = $pdo->prepare('INSERT INTO device_commands
+        (command_id,device_id,command_code,payload,requested_by,requested_at)
+        VALUES (?,?,?,?,?,?)');
+    $deviceId = single_device_id($pdo);
+    $stmt->execute([$commandId, $deviceId, 'DELETE_USER', json_encode($payload), $authAdmin['username'] ?? null, now_utc()]);
+    if (!mqtt_publish_command($deviceId, $payload)) {
+        $pdo->prepare("UPDATE device_commands SET status='failed', failure_reason=? WHERE command_id=?")
+            ->execute(['Device is offline or MQTT publish failed', $commandId]);
+        json_response(['error' => 'Device is offline; deletion remains unsent'], 503);
+    }
+    $pdo->prepare("UPDATE employees SET status='inactive' WHERE id=?")->execute([$id]);
+    json_response(['command_id' => $commandId, 'status' => 'pending'], 202);
 }
