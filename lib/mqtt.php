@@ -14,11 +14,11 @@
 // matching the original Node backend's behavior of not blocking
 // dashboard actions on the MQTT broker being up.
 
-function mqtt_publish_command(string $deviceId, array $command, bool $retain = false): void {
+function mqtt_publish_command(string $deviceId, array $command, bool $retain = false): bool {
     $autoload = __DIR__ . '/../vendor/autoload.php';
     if (!is_file($autoload)) {
         error_log('[mqtt] vendor/autoload.php not found — run "composer require php-mqtt/client" to enable device commands.');
-        return;
+        return false;
     }
     require_once $autoload;
 
@@ -30,8 +30,10 @@ function mqtt_publish_command(string $deviceId, array $command, bool $retain = f
         $client->connect(mqtt_build_connection_settings(), true);
         $client->publish($topic, json_encode($command), 1, $retain);
         $client->disconnect();
+        return true;
     } catch (\Throwable $e) {
         error_log('[mqtt] publish failed: ' . $e->getMessage());
+        return false;
     }
 }
 
