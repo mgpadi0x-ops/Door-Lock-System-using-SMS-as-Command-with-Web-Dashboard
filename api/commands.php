@@ -54,7 +54,7 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
 
     $commandId = bin2hex(random_bytes(16));
     $command = [
-        'code' => 'SET_MODE',
+        'type' => in_array($mode, ['LOCK', 'UNLOCK'], true) ? $mode : 'ACCESS_POLICY',
         'command_id' => $commandId,
         'mode' => $mode,
         'issued_by' => $authAdmin['username'],
@@ -64,6 +64,14 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
             $command['minutes'] = (float) $minutes;
         }
         $command['schedule'] = $schedule;
+        if ($hasSchedule) {
+            $command['schedule_start_epoch'] = strtotime((string)$schedule[0]['start']);
+            $command['schedule_end_epoch'] = strtotime((string)$schedule[0]['end']);
+        }
+    }
+    if ($mode === 'AUTHORIZED') {
+        $selected = is_array($body['allowed_slots'] ?? null) ? $body['allowed_slots'] : [];
+        $command['allowed_slots'] = array_values(array_filter(array_map('intval', $selected), fn($slot) => $slot > 0 && $slot < 128));
     }
 
     $stmt = $pdo->prepare('INSERT INTO device_commands
