@@ -10,6 +10,30 @@
 </head>
 <body>
 
+<div id="welcomeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+  <div class="modal-card welcome-card">
+    <img src="cfcst_logo.png" alt="CFCST logo" class="welcome-logo" />
+    <p class="eyebrow">ACCESS CONTROL CENTER</p>
+    <h2 id="welcomeTitle">Welcome back</h2>
+    <p id="welcomeMessage" class="helptext"></p>
+    <div class="modal-actions btn-row">
+      <button id="welcomeContinueBtn" class="btn primary" type="button">Continue to dashboard</button>
+    </div>
+  </div>
+</div>
+
+<div id="logoutModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="logoutTitle">
+  <div class="modal-card">
+    <p class="eyebrow">SESSION CONTROL</p>
+    <h2 id="logoutTitle">Log out?</h2>
+    <p class="helptext">Your dashboard session will be closed on this device.</p>
+    <div class="modal-actions btn-row">
+      <button id="cancelLogoutBtn" class="btn" type="button">Stay signed in</button>
+      <button id="confirmLogoutBtn" class="btn danger" type="button">Log out</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===================== LOGIN ===================== -->
 <div id="loginScreen" class="login-screen">
   <div class="login-card">
