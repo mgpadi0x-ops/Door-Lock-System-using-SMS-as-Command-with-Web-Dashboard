@@ -102,7 +102,13 @@ function switchView(name) {
 
 function wireOverview() {
   document.querySelectorAll('#view-overview button[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => sendModeCommand(btn.dataset.mode));
+    btn.addEventListener('click', () => {
+      if (btn.dataset.mode === 'GUEST') {
+        switchView('mode');
+        return;
+      }
+      sendModeCommand(btn.dataset.mode);
+    });
   });
 }
 
@@ -244,7 +250,9 @@ function renderEmployees(employees) {
 
 function wireModeAndGuest() {
   document.querySelectorAll('#view-mode button[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => sendModeCommand(btn.dataset.mode));
+    btn.addEventListener('click', () => {
+      if (btn.dataset.mode !== 'GUEST') sendModeCommand(btn.dataset.mode);
+    });
   });
 
   const guestType = document.getElementById('guestType');
@@ -263,9 +271,20 @@ function wireModeAndGuest() {
     const scheduled = guestType.value === 'scheduled';
     const minutes = scheduled ? null : Number(document.getElementById('guestMinutes').value);
     let schedule = null;
-    const raw = document.getElementById('guestSchedule').value.trim();
     if (scheduled) {
-      try { schedule = JSON.parse(raw); } catch (_) { document.getElementById('commandFeedback').textContent = 'Schedule must be valid JSON.'; return; }
+      const startInput = document.getElementById('guestScheduleStart').value;
+      const endInput = document.getElementById('guestScheduleEnd').value;
+      if (!startInput || !endInput) {
+        document.getElementById('commandFeedback').textContent = 'Choose both a start and end time.';
+        return;
+      }
+      const start = new Date(startInput);
+      const end = new Date(endInput);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+        document.getElementById('commandFeedback').textContent = 'The end time must be after the start time.';
+        return;
+      }
+      schedule = [{ start: start.toISOString(), end: end.toISOString() }];
     }
     sendModeCommand('GUEST', { minutes, schedule });
   });
