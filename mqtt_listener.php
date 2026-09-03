@@ -23,8 +23,6 @@
 // Scheduler with "restart on failure".
 
 require __DIR__ . '/config.php';
-require_once __DIR__ . '/lib/enrollment.php';
-require_once __DIR__ . '/lib/mqtt.php';
 
 $autoload = __DIR__ . '/vendor/autoload.php';
 if (!is_file($autoload)) {
@@ -39,15 +37,18 @@ use PhpMqtt\Client\ConnectionSettings;
 $prefix = env('MQTT_TOPIC_PREFIX', 'devices');
 $deviceId = env('DEVICE_ID', 'front-door');
 
-$resolved = mqtt_resolve_host_port();
-$host = $resolved[0];
-$port = $resolved[1];
+$host = env('MQTT_HOST');
+$port = (int) env('MQTT_PORT', 8883);
+if (!$host) {
+    $parts = parse_url((string) env('MQTT_BROKER_URL', ''));
+    $host = $parts['host'] ?? 'localhost';
+    $port = $parts['port'] ?? $port;
+}
 
 $useTls = filter_var(env('MQTT_USE_TLS', 'true'), FILTER_VALIDATE_BOOLEAN);
 $settings = (new ConnectionSettings())
     ->setUseTls($useTls)
-    ->setKeepAliveInterval(60)
-    ->setConnectTimeout(10);
+    ->setKeepAliveInterval(60);
 
 if ($useTls) {
     $settings = $settings->setTlsVerifyPeer(true);
@@ -79,13 +80,14 @@ function is_list_array(array $arr): bool {
 
 function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
     $now = now_utc();
-        $sql = "INSERT INTO device_status (device_id, lock_state, battery, mode, guest_until, connectivity, last_seen, last_synced, queue_depth)
-                        VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, 'online', :now1, :now2, :queue_depth)
+        $sql = "INSERT INTO device_status (device_id, lock_state, battery, mode, guest_until, guest_schedule, connectivity, last_seen, last_synced, queue_depth)
+                            VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, :guest_schedule, 'online', :now1, :now2, :queue_depth)
             ON DUPLICATE KEY UPDATE
                             lock_state = VALUES(lock_state),
               battery = VALUES(battery),
               mode = VALUES(mode),
               guest_until = VALUES(guest_until),
+              guest_schedule = VALUES(guest_schedule),
               connectivity = 'online',
               last_seen = VALUES(last_seen),
               last_synced = VALUES(last_synced),
@@ -93,14 +95,43 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
     $stmt = $pdo->prepare($sql);
     $stmt->execute([
         'device_id' => $deviceId,
-        'lock_state' => $payload['lock_state'] ?? 'UNKNOWN',
+        'lock_state' => in_array(($payload['lock_state'] ?? ''), ['LOCKED','UNLOCKED','UNKNOWN'], true) ? $payload['lock_state'] : 'UNKNOWN',
         'battery' => $payload['battery'] ?? null,
-        'mode' => $payload['mode'] ?? 'NORMAL',
+        'mode' => in_array(($payload['mode'] ?? ''), ['LOCK','UNLOCK','ADMIN','AUTHORIZED','GUEST'], true) ? $payload['mode'] : 'LOCK',
         'guest_until' => $payload['guest_until'] ?? null,
+        'guest_schedule' => isset($payload['schedule']) ? json_encode($payload['schedule']) : null,
         'now1' => $now,
         'now2' => $now,
         'queue_depth' => $payload['queue_depth'] ?? 0,
     ]);
+    if (!empty($payload['command_id']) && in_array($payload['mode'] ?? '', ['LOCK','UNLOCK','ADMIN','AUTHORIZED','GUEST'], true)) {
+        $desired = $payload['mode'];
+        $stmt = $pdo->prepare("UPDATE device_commands SET status='confirmed', acknowledged_at=?
+          WHERE command_id=? AND device_id=? AND status='pending' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.mode'))=?");
+        $stmt->execute([$now, $payload['command_id'], $deviceId, $desired]);
+        if ($stmt->rowCount() > 0) {
+            $command = $pdo->prepare('SELECT requested_by, payload FROM device_commands WHERE command_id=? AND device_id=?');
+            $command->execute([$payload['command_id'], $deviceId]);
+            $commandRow = $command->fetch();
+            $commandPayload = is_array($commandRow) ? json_decode($commandRow['payload'], true) : [];
+            $detail = 'Dashboard command confirmed by device';
+            if (is_array($commandPayload) && !empty($commandPayload['schedule'])) {
+                $detail .= ' with guest schedule';
+            }
+            $log = $pdo->prepare(
+                "INSERT INTO access_log (event_type, admin_phone, mode, detail, device_id, device_timestamp, synced_at)
+                 VALUES ('dashboard_command', ?, ?, ?, ?, ?, ?)"
+            );
+            $log->execute([
+                $commandRow['requested_by'] ?? null,
+                $desired,
+                $detail,
+                $deviceId,
+                $payload['device_timestamp'] ?? null,
+                $now,
+            ]);
+        }
+    }
 }
 
 function mqtt_insert_access_event(PDO $pdo, array $row): void {
@@ -133,10 +164,25 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         return;
     }
 
+    // Command acknowledgements are idempotent and never claim physical success
+    // until the device reports the resulting lock state in a status message.
+    $commandId = $payload['command_id'] ?? null;
+    if ($commandId && in_array($eventType, ['command_ack', 'command_failed'], true)) {
+        $status = $eventType === 'command_ack' ? 'pending' : 'failed';
+        $stmt = $pdo->prepare("UPDATE device_commands SET status=?, acknowledged_at=?, failure_reason=?
+          WHERE command_id=? AND device_id=? AND status='pending'");
+        $stmt->execute([$status, now_utc(), $payload['reason'] ?? null, $commandId, $deviceId]);
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+        return;
+    }
+
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
-        if ($employeeId) {
-            complete_enrollment($pdo, $employeeId);
+        $name = trim((string)($payload['name'] ?? ''));
+        if ($employeeId && $name !== '') {
+            $stmt = $pdo->prepare('INSERT INTO employees (id,name,role,status,created_at) VALUES (?,?,?,?,?)
+              ON DUPLICATE KEY UPDATE name=VALUES(name), role=VALUES(role), status=VALUES(status)');
+            $stmt->execute([$employeeId, $name, $payload['role'] ?? null, 'active', now_utc()]);
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
@@ -144,10 +190,7 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
 
     if ($eventType === 'enrollment_failed') {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
-        if ($employeeId) {
-            fail_enrollment($pdo, $employeeId);
-        }
-        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+            $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
 
