@@ -80,6 +80,8 @@ function wireNav() {
 function switchView(name) {
   document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === name);
+    if (btn.dataset.view === name) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
   document.querySelectorAll('.view').forEach((section) => {
     section.classList.toggle('hidden', section.id !== `view-${name}`);
@@ -124,6 +126,10 @@ async function loadOverview() {
     renderSyncPill(devices);
   } catch (err) {
     console.error('Overview load failed:', err);
+    const pill = document.getElementById('syncPill');
+    pill.innerHTML = '<span class="pill-dot dot-offline"></span> sync unavailable';
+    document.getElementById('deviceCards').innerHTML =
+      '<div class="panel empty-state"><strong>Unable to load device status</strong><span>Check the connection and try again.</span></div>';
   }
 }
 
@@ -169,9 +175,9 @@ function renderLogTail(elementId, rows) {
     return;
   }
   el.innerHTML = rows.map((r) => `
-    <div class="log-line type-${r.event_type}">
+    <div class="log-line type-${String(r.event_type || 'unknown').replace(/[^a-z0-9_-]/gi, '')}">
       <span class="log-time">${formatTime(r.synced_at)}</span>
-      <span class="log-type">${r.event_type.replace('_', ' ')}</span>
+      <span class="log-type">${escapeHtml(String(r.event_type || 'unknown').replace('_', ' '))}</span>
       <span>${escapeHtml(logSummary(r))}</span>
     </div>
   `).join('');
@@ -305,6 +311,10 @@ async function sendModeCommand(mode, extra = {}) {
   if (!activeDeviceId) await loadSingleDevice();
   const deviceId = activeDeviceId;
   if (!deviceId) { feedback.textContent = 'No device selected.'; return; }
+  feedback.className = 'feedback helptext pending';
+  feedback.textContent = `Sending ${mode} command…`;
+  const commandButtons = document.querySelectorAll('button[data-mode]');
+  commandButtons.forEach((button) => { button.disabled = true; });
 
   try {
     const result = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/mode`, {
@@ -314,21 +324,33 @@ async function sendModeCommand(mode, extra = {}) {
     feedback.textContent = `Pending device confirmation: ${mode} (command ${result.command_id})`;
     pollCommandConfirmation(deviceId, result.command_id, feedback, mode);
   } catch (err) {
+    commandButtons.forEach((button) => { button.disabled = false; });
+    feedback.className = 'feedback helptext error-text';
     feedback.textContent = `Error: ${err.message}`;
   }
 
   function pollCommandConfirmation(deviceId, commandId, feedback, mode) {
     let tries = 0;
     const timer = setInterval(async () => {
-      if (++tries > 20) { clearInterval(timer); feedback.textContent = `Pending: ${mode}; no device confirmation yet.`; return; }
+      if (++tries > 20) {
+        clearInterval(timer);
+        commandButtons.forEach((button) => { button.disabled = false; });
+        feedback.className = 'feedback helptext pending';
+        feedback.textContent = `Pending: ${mode}; no device confirmation yet.`;
+        return;
+      }
       try {
         const state = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
         if (state.status === 'confirmed') {
           clearInterval(timer);
+          commandButtons.forEach((button) => { button.disabled = false; });
+          feedback.className = 'feedback helptext success';
           feedback.textContent = `Confirmed by device: ${mode}. Physical state is updated from the next status report.`;
           loadOverview();
         } else if (state.status === 'failed') {
           clearInterval(timer);
+          commandButtons.forEach((button) => { button.disabled = false; });
+          feedback.className = 'feedback helptext error-text';
           feedback.textContent = `Device command failed: ${state.failure_reason || 'unknown reason'}.`;
         }
       } catch (_) { /* retain pending state while the device is unavailable */ }
@@ -373,9 +395,9 @@ async function loadAccessLog() {
     document.getElementById('accessTableBody').innerHTML = rows.map((r) => `
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
-        <td>${r.event_type.replace('_', ' ')}</td>
+        <td>${escapeHtml(String(r.event_type || 'unknown').replace('_', ' '))}</td>
         <td class="mono">${escapeHtml(r.employee_id || r.admin_phone || '—')}</td>
-        <td>${r.mode || '—'}</td>
+        <td>${escapeHtml(r.mode || '—')}</td>
         <td class="text-muted">${escapeHtml(r.detail || '—')}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>
       </tr>
