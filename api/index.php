@@ -49,20 +49,8 @@ try {
     }
 
     if ($resource === 'employees') {
-        require_auth();
+        $employeeAdmin = require_auth();
         $id = $segments[1] ?? null;
-        if ($method === 'POST' && $id === 'enroll') {
-            employees_enroll();
-        }
-        if ($method === 'POST' && $id === 'enrollment' && isset($segments[2]) && ($segments[3] ?? null) === 'start') {
-            employees_start_enrollment($segments[2]);
-        }
-        if ($method === 'GET' && $id === 'enrollment' && isset($segments[2])) {
-            employees_enrollment_status($segments[2]);
-        }
-        if ($method === 'DELETE' && $id === 'enrollment' && isset($segments[2])) {
-            employees_delete_enrollment($segments[2]);
-        }
         if ($method === 'GET' && $id === null) {
             employees_list();
         }
@@ -76,7 +64,7 @@ try {
             employees_update($id);
         }
         if ($method === 'DELETE' && $id !== null) {
-            employees_delete($id);
+            employees_delete($id, $employeeAdmin);
         }
         json_response(['error' => 'Not found'], 404);
     }
@@ -127,6 +115,9 @@ try {
         }
         if ($method === 'POST' && $id !== null && $action === 'mode') {
             devices_set_mode($id, $admin);
+        }
+        if ($method === 'GET' && $id !== null && $action === 'commands' && isset($segments[3])) {
+            devices_command_status($id, $segments[3]);
         }
         json_response(['error' => 'Not found'], 404);
     }
