@@ -38,16 +38,18 @@
   <nav class="sidebar">
     <div class="brand">
       <img src="cfcst_logo.png" alt="CFCST logo" class="brand-logo" />
-      <span>Admin Door Lock</span>
+      <div class="brand-copy"><strong>SECURE<span>ACCESS</span></strong><small>Control center</small></div>
     </div>
+    <div class="nav-label">Workspace</div>
     <button class="nav-item active" data-view="overview">Overview</button>
     <button class="nav-item" data-view="users">Allow List</button>
     <button class="nav-item" data-view="mode">Mode &amp; Guest</button>
+    <div class="nav-label">Audit &amp; administration</div>
     <button class="nav-item" data-view="sms">SMS Log</button>
     <button class="nav-item" data-view="access">Access Log</button>
     <button class="nav-item" data-view="admins">Admins</button>
     <div class="nav-spacer"></div>
-    <button class="nav-item" id="logoutBtn">Log out</button>
+    <button class="nav-item" id="logoutBtn"><span class="nav-icon" aria-hidden="true">↪</span> Log out</button>
   </nav>
 
   <main class="main">
@@ -55,13 +57,13 @@
     <!-- ---------- Overview ---------- -->
     <section id="view-overview" class="view">
       <div class="topbar">
-        <h1>Overview</h1>
-        <span id="syncPill" class="pill"><span class="pill-dot dot-offline"></span> checking sync…</span>
+        <div><p class="eyebrow">SECURITY OPERATIONS / LIVE VIEW</p><h1>Overview</h1><p class="page-subtitle">Monitor access points and manage lock state.</p></div>
+        <span id="syncPill" class="pill" role="status" aria-live="polite"><span class="pill-dot dot-offline"></span> checking sync…</span>
       </div>
 
       <div class="panel overview-mode-panel">
         <div class="topbar overview-mode-header">
-          <h2>Quick mode </h2>
+          <div><p class="eyebrow">COMMAND CENTER</p><h2>Quick mode</h2></div>
         </div>
         <div class="overview-mode-buttons">
           <button class="btn" data-mode="LOCK">LOCK</button>
@@ -70,20 +72,20 @@
           <button class="btn" data-mode="AUTHORIZED">AUTHORIZED</button>
           <button class="btn" data-mode="GUEST">GUEST</button>
         </div>
-        <div id="overviewCommandFeedback" class="helptext"></div>
+        <div id="overviewCommandFeedback" class="feedback helptext" role="status" aria-live="polite"></div>
       </div>
 
       <div id="deviceCards"></div>
 
       <div class="panel">
-        <h2>Live audit log</h2>
+        <div class="section-heading"><div><p class="eyebrow">EVENT STREAM</p><h2>Live audit log</h2></div><span class="live-label"><span class="pill-dot live dot-online"></span> LIVE</span></div>
         <div id="overviewLogTail" class="log-tail"></div>
       </div>
     </section>
 
     <!-- ---------- Allow List ---------- -->
     <section id="view-users" class="view hidden">
-      <div class="topbar"><h1>Allow List</h1></div>
+      <div class="topbar"><div><p class="eyebrow">IDENTITY MANAGEMENT</p><h1>Allow List</h1><p class="page-subtitle">People authorized to use the fingerprint scanner.</p></div></div>
 
       <div class="panel">
         <h2>Allowed users</h2>
@@ -97,7 +99,7 @@
 
     <!-- ---------- Mode & Guest ---------- -->
     <section id="view-mode" class="view hidden">
-      <div class="topbar"><h1>Mode &amp; Guest Access</h1></div>
+      <div class="topbar"><div><p class="eyebrow">ACCESS POLICY</p><h1>Mode &amp; Guest Access</h1><p class="page-subtitle">Set operating mode and temporary access windows.</p></div></div>
 
       <div class="panel">
         <h2>Switch mode</h2>
@@ -134,12 +136,12 @@
         </form>
       </div>
 
-      <div id="commandFeedback" class="helptext"></div>
+      <div id="commandFeedback" class="feedback helptext" role="status" aria-live="polite"></div>
     </section>
 
     <!-- ---------- SMS Log ---------- -->
     <section id="view-sms" class="view hidden">
-      <div class="topbar"><h1>SMS Command History</h1></div>
+      <div class="topbar"><div><p class="eyebrow">AUDIT TRAIL</p><h1>SMS Command History</h1><p class="page-subtitle">Commands received by the GSM gateway.</p></div></div>
       <div class="panel">
         <table>
           <thead><tr><th>Time</th><th>From</th><th>Command</th><th>Result</th><th>Device</th></tr></thead>
@@ -151,7 +153,7 @@
     <!-- ---------- Access Log ---------- -->
     <section id="view-access" class="view hidden">
       <div class="topbar">
-        <h1>Access Log</h1>
+        <div><p class="eyebrow">AUDIT TRAIL</p><h1>Access Log</h1><p class="page-subtitle">Every access decision, command, and override.</p></div>
         <select id="accessTypeFilter">
           <option value="">All event types</option>
           <option value="fingerprint">Fingerprint</option>
@@ -171,7 +173,7 @@
 
     <!-- ---------- Admins ---------- -->
     <section id="view-admins" class="view hidden">
-      <div class="topbar"><h1>Admin Accounts</h1></div>
+      <div class="topbar"><div><p class="eyebrow">SYSTEM ADMINISTRATION</p><h1>Admin Accounts</h1><p class="page-subtitle">Manage dashboard operators and phone access.</p></div></div>
 
       <div class="panel">
         <h2>Add an admin</h2>
