@@ -51,7 +51,8 @@ function complete_enrollment(PDO $pdo, string $employeeId): void {
 
     $pdo->beginTransaction();
     try {
-        $stmt = $pdo->prepare('INSERT INTO employees (id, name, role, status, created_at) VALUES (?, ?, ?, ?, ?)');
+        $stmt = $pdo->prepare('INSERT INTO employees (id, name, role, status, created_at) VALUES (?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE name = VALUES(name), role = VALUES(role), status = VALUES(status)');
         $stmt->execute([$pending['employee_id'], $pending['name'], $pending['role'], 'active', $pending['created_at']]);
         $stmt = $pdo->prepare('UPDATE employee_enrollments SET status = ?, completed_at = ? WHERE enrollment_id = ?');
         $stmt->execute(['completed', now_utc(), $pending['enrollment_id']]);
