@@ -42,7 +42,8 @@ html, body {
   height: 100%;
   max-width: 100%;
   overflow-x: hidden;
-  background: var(--bg-void);
+  background: #07111f !important;
+  background-color: #07111f !important;
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 14px;
@@ -340,13 +341,15 @@ tr:last-child td { border-bottom: none; }
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-void);
+  background: #07111f !important;
+  background-color: #07111f !important;
   background-image: radial-gradient(circle at 50% 0%, rgba(79, 163, 209, 0.08), transparent 60%);
 }
 
 .login-card {
   width: min(340px, calc(100vw - 32px));
-  background: linear-gradient(180deg, rgba(15, 33, 52, 0.98), rgba(8, 22, 34, 0.98));
+  background: linear-gradient(180deg, rgba(15, 33, 52, 0.98), rgba(8, 22, 34, 0.98)) !important;
+  background-color: #0d1b2d !important;
   border: 1px solid rgba(69, 184, 232, 0.22);
   border-radius: 12px;
   padding: 26px 22px 22px;
@@ -425,7 +428,8 @@ tr:last-child td { border-bottom: none; }
 
 .modal-card {
   width: min(440px, 100%);
-  background: linear-gradient(145deg, rgba(16, 38, 61, 0.96), rgba(9, 24, 40, 0.98));
+  background: linear-gradient(145deg, rgba(16, 38, 61, 0.96), rgba(9, 24, 40, 0.98)) !important;
+  background-color: #0d1b2d !important;
   border: 1px solid rgba(69, 184, 232, 0.28);
   border-radius: 12px;
   padding: 24px 22px 20px;
