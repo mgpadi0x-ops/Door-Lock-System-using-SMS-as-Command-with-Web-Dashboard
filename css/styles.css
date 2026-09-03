@@ -370,34 +370,7 @@ tr:last-child td { border-bottom: none; }
 
 .login-card h1 { font-family: var(--font-mono); font-size: 16px; margin-bottom: 4px; text-align: center; }
 .login-card .helptext { margin-bottom: 18px; text-align: center; }
-.forgot-toggle {
-  display: block;
-  width: auto;
-  margin: 18px auto 0;
-  padding: 4px 0;
-  border: 0 !important;
-  border-radius: 0;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: var(--accent-wire);
-  font: inherit;
-  cursor: pointer;
-  appearance: none;
-}
-.forgot-toggle:hover { color: var(--text-primary); }
-.credential-recovery { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-hairline); }
-.credential-recovery form:last-child { margin-bottom: 0; }
 
-.secret-box {
-  font-family: var(--font-mono);
-  background: var(--bg-void);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius);
-  padding: 10px;
-  word-break: break-all;
-  font-size: 12px;
-  margin-bottom: 14px;
-}
 
 /* ---------- Utility ---------- */
 
