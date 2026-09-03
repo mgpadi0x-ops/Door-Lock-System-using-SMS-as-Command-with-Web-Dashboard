@@ -6,12 +6,10 @@
 // command; same effect on the device, different channel/credential (JWT +
 // MFA session instead of the SMS PIN).
 //
-// GUEST mode default, as decided: the door stays unlocked for the entire
-// window rather than relocking after one entry. Pass
-// "relockAfterFirstEntry": true for single-use behavior — the device
-// firmware just needs to honor that flag when present.
+// Dashboard commands are recorded in device_commands first and enter the
+// access log only after the device confirms the requested mode.
 
-const DEVICE_VALID_MODES = ['NORMAL', 'LOCKDOWN', 'GUEST', 'MAINTENANCE'];
+const DEVICE_VALID_MODES = ['LOCK', 'UNLOCK', 'ADMIN', 'AUTHORIZED', 'GUEST'];
 
 function devices_set_mode(string $deviceId, array $authAdmin): void {
     require_once __DIR__ . '/../lib/mqtt.php';
@@ -24,7 +22,7 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
     $body = read_json_body();
     $mode = $body['mode'] ?? null;
     $minutes = $body['minutes'] ?? null;
-    $relockAfterFirstEntry = $body['relockAfterFirstEntry'] ?? false;
+    $schedule = $body['schedule'] ?? null;
 
     if (!in_array($mode, DEVICE_VALID_MODES, true)) {
         json_response(['error' => 'mode must be one of: ' . implode(', ', DEVICE_VALID_MODES)], 400);
@@ -32,36 +30,61 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
 
     $guestUntil = null;
     if ($mode === 'GUEST') {
-        $windowMinutes = is_numeric($minutes) ? (float) $minutes : 0;
-        if ($windowMinutes <= 0) {
-            json_response(['error' => 'minutes is required and must be > 0 when mode is GUEST'], 400);
+        $hasDuration = is_numeric($minutes) && (float) $minutes > 0;
+        $hasSchedule = is_array($schedule) && count($schedule) > 0;
+        if (!$hasDuration && !$hasSchedule) {
+            json_response(['error' => 'GUEST requires a positive minutes value or at least one schedule window'], 400);
         }
-        $guestUntil = gmdate('Y-m-d\TH:i:s\Z', time() + (int) round($windowMinutes * 60));
+        if ($schedule !== null && (!is_array($schedule) || count($schedule) > 32)) {
+            json_response(['error' => 'schedule must be an array with at most 32 windows'], 400);
+        }
+        if (is_array($schedule)) {
+            foreach ($schedule as $window) {
+                if (!is_array($window) || empty($window['start']) || empty($window['end'])
+                    || strtotime((string)$window['start']) === false || strtotime((string)$window['end']) === false
+                    || strtotime((string)$window['start']) >= strtotime((string)$window['end'])) {
+                    json_response(['error' => 'each guest schedule window needs valid start and end timestamps'], 400);
+                }
+            }
+        }
+        if ($hasDuration) {
+            $guestUntil = gmdate('Y-m-d\TH:i:s\Z', time() + (int) round((float) $minutes * 60));
+        }
     }
 
+    $commandId = bin2hex(random_bytes(16));
     $command = [
-        'type' => 'MODE',
+        'code' => 'SET_MODE',
+        'command_id' => $commandId,
         'mode' => $mode,
         'issued_by' => $authAdmin['username'],
     ];
     if ($mode === 'GUEST') {
-        $command['minutes'] = (float) $minutes;
-        $command['relockAfterFirstEntry'] = (bool) $relockAfterFirstEntry;
+        if (is_numeric($minutes) && (float) $minutes > 0) {
+            $command['minutes'] = (float) $minutes;
+        }
+        $command['schedule'] = $schedule;
     }
 
-    mqtt_publish_command($deviceId, $command);
-
-    $detail = null;
-    if ($mode === 'GUEST') {
-        $relockText = $relockAfterFirstEntry ? 'true' : 'false';
-        $detail = "Guest window: {$minutes} min, relockAfterFirstEntry={$relockText}";
+    $stmt = $pdo->prepare('INSERT INTO device_commands
+        (command_id,device_id,command_code,payload,requested_by,requested_at)
+        VALUES (?,?,?,?,?,?)');
+    $stmt->execute([$commandId, $deviceId, 'SET_MODE', json_encode($command), $authAdmin['username'], now_utc()]);
+    if (!mqtt_publish_command($deviceId, $command)) {
+        $pdo->prepare("UPDATE device_commands SET status='failed', failure_reason=? WHERE command_id=?")
+            ->execute(['Command could not be published', $commandId]);
+        json_response(['command_id' => $commandId, 'status' => 'failed'], 503);
     }
-    $now = now_utc();
-    $stmt = $pdo->prepare(
-        "INSERT INTO access_log (event_type, admin_phone, mode, detail, device_id, device_timestamp, synced_at)
-         VALUES ('dashboard_command', ?, ?, ?, ?, ?, ?)"
-    );
-    $stmt->execute([$authAdmin['phone'], $mode, $detail, $deviceId, $now, $now]);
 
-    json_response(['message' => 'Command pending device confirmation', 'mode' => $mode, 'guest_until' => $guestUntil], 202);
+    json_response(['command_id' => $commandId, 'status' => 'pending', 'mode' => $mode, 'guest_until' => $guestUntil], 202);
+}
+
+function devices_command_status(string $deviceId, string $commandId): void {
+    $stmt = get_db()->prepare("SELECT command_id,status,JSON_UNQUOTE(JSON_EXTRACT(payload,'$.mode')) AS mode,
+      requested_at,acknowledged_at,failure_reason
+      FROM device_commands WHERE device_id=? AND command_id=?");
+    $stmt->execute([$deviceId, $commandId]);
+    $row = $stmt->fetch();
+    if (!$row) json_response(['error' => 'Command not found'], 404);
+    json_response($row);
 }
