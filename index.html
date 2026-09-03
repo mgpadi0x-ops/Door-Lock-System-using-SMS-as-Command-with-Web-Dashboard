@@ -4,6 +4,8 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Door Lock Control Panel</title>
+<link rel="icon" type="image/png" href="cfcst_logo.png" />
+<link rel="shortcut icon" type="image/png" href="cfcst_logo.png" />
 <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
@@ -20,15 +22,37 @@
     <!-- Step 1: username + password -->
     <form id="loginForm">
       <div class="field">
-        <label for="loginUsername">Username</label>
+        <label for="loginUsername">Username or phone</label>
         <input id="loginUsername" autocomplete="username" placeholder=" " required />
       </div>
       <div class="field">
         <label for="loginPassword">Password</label>
         <input id="loginPassword" type="password" autocomplete="current-password" placeholder=" " required />
       </div>
+      <div class="field">
+        <label for="loginTotp">Authenticator code (if enabled)</label>
+        <input id="loginTotp" inputmode="numeric" autocomplete="one-time-code" placeholder=" " />
+      </div>
       <div id="loginError" class="error-text hidden"></div>
       <button class="btn primary" type="submit" style="width:100%">Login</button>
+    </form>
+    <form id="recoverUsernameForm" class="helptext">
+      <label for="recoverPhone">Forgot username?</label>
+      <div class="field-row">
+        <input id="recoverPhone" type="tel" autocomplete="tel" placeholder="Phone number" required />
+        <button class="btn" type="submit">Recover</button>
+      </div>
+      <div id="recoverUsernameResult" class="helptext" role="status" aria-live="polite"></div>
+    </form>
+    <form id="resetPasswordForm" class="helptext">
+      <label for="resetPhone">Forgot password? Phone + authenticator code</label>
+      <div class="field"><input id="resetPhone" type="tel" autocomplete="tel" placeholder="Phone number" required /></div>
+      <div class="field"><input id="resetPassword" type="password" autocomplete="new-password" placeholder="New password (12+ characters)" minlength="12" required /></div>
+      <div class="field-row">
+        <input id="resetTotp" inputmode="numeric" autocomplete="one-time-code" placeholder="Authenticator code" required />
+        <button class="btn" type="submit">Reset</button>
+      </div>
+      <div id="resetPasswordResult" class="helptext" role="status" aria-live="polite"></div>
     </form>
   </div>
 </div>
