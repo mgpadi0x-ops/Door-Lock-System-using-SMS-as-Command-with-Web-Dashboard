@@ -45,6 +45,12 @@ try {
         if ($method === 'POST' && $action === 'login') {
             auth_login();
         }
+        if ($method === 'POST' && $action === 'recover-username') {
+            auth_recover_username();
+        }
+        if ($method === 'POST' && $action === 'logout') {
+            auth_logout(require_auth());
+        }
         json_response(['error' => 'Not found'], 404);
     }
 
