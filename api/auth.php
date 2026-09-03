@@ -18,7 +18,6 @@ function auth_login(): void {
     $body = read_json_body();
     $identifier = trim((string) (($body['username'] ?? '') ?: ($body['phone'] ?? '')));
     $password = $body['password'] ?? null;
-    $totp = $body['totp'] ?? null;
     if ($identifier === '' || !$password) {
         json_response(['error' => 'username or phone and password are required'], 400);
     }
@@ -33,15 +32,7 @@ function auth_login(): void {
     $admin = $stmt->fetch();
 
     $passwordOk = $admin && $admin['password_hash'] && password_verify($password, $admin['password_hash']);
-    if ($passwordOk && $admin && !empty($admin['mfa_secret']) && !$totp) {
-        auth_record_attempt($pdo, $rateKey, false);
-        json_response([
-            'error' => 'Enter the authenticator code sent to your phone or authenticator app.',
-            'code' => 'AUTHENTICATOR_REQUIRED',
-        ], 401);
-    }
-    $mfaOk = !$admin || empty($admin['mfa_secret']) || totp_verify($totp, $admin['mfa_secret']);
-    if (!$passwordOk || !$mfaOk) {
+    if (!$passwordOk) {
         auth_record_attempt($pdo, $rateKey, false);
         json_response(['error' => 'Invalid username or password'], 401);
     }
