@@ -348,8 +348,8 @@ tr:last-child td { border-bottom: none; }
 
 .login-card {
   width: min(340px, calc(100vw - 32px));
-  background: linear-gradient(180deg, rgba(15, 33, 52, 0.98), rgba(8, 22, 34, 0.98)) !important;
-  background-color: #0d1b2d !important;
+  background: linear-gradient(180deg, rgba(15, 33, 52, 0.98), rgba(8, 22, 34, 0.98));
+  background-color: #0d1b2d;
   border: 1px solid rgba(69, 184, 232, 0.22);
   border-radius: 12px;
   padding: 26px 22px 22px;
@@ -558,8 +558,20 @@ tbody tr:hover { background: rgba(69,184,232,.045); }
 .empty-state { display: flex; flex-direction: column; gap: 5px; color: var(--text-muted); }
 .empty-state strong { color: var(--text-primary); }
 .helptext { line-height: 1.6; }
-.login-screen { background-color: var(--bg-void); background-image: radial-gradient(circle at 50% 20%, rgba(69,184,232,.14), transparent 53%); }
-.login-card { width: min(390px, calc(100vw - 32px)); border-color: #23435e; border-radius: 14px; padding: 34px; box-shadow: 0 24px 70px rgba(0,0,0,.35); }
+.login-screen {
+  background-color: #07111f;
+  background-image: radial-gradient(circle at 50% 20%, rgba(69,184,232,.14), transparent 53%);
+}
+
+.login-card {
+  width: min(390px, calc(100vw - 32px));
+  border-color: #23435e;
+  border-radius: 14px;
+  padding: 34px;
+  box-shadow: 0 24px 70px rgba(0,0,0,.35);
+  background: linear-gradient(180deg, rgba(15, 33, 52, 0.98), rgba(8, 22, 34, 0.98));
+  background-color: #0d1b2d;
+}
 
 @media (max-width: 820px) {
   .app-shell { display: block; }
