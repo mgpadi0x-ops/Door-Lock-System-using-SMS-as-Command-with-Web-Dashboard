@@ -22,7 +22,14 @@
 // (https://nssm.cc/) to install it as a Windows service, or Task
 // Scheduler with "restart on failure".
 
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
+
+if (!function_exists('env')) {
+    function env(string $key, $default = null) {
+        $value = getenv($key);
+        return ($value === false || $value === '') ? $default : $value;
+    }
+}
 
 $autoload = __DIR__ . '/vendor/autoload.php';
 if (!is_file($autoload)) {
@@ -202,6 +209,7 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
             $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
         $name = trim((string)($payload['name'] ?? ''));
         if ($employeeId && $name !== '') {
+            complete_enrollment($pdo, $employeeId);
             $stmt = $pdo->prepare('INSERT INTO employees (id,name,role,status,created_at) VALUES (?,?,?,?,?)
               ON DUPLICATE KEY UPDATE name=VALUES(name), role=VALUES(role), status=VALUES(status)');
             $stmt->execute([$employeeId, $name, $payload['role'] ?? 'AUTHORIZED', 'active', now_utc()]);
@@ -219,6 +227,9 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
 
     if ($eventType === 'enrollment_failed') {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
+        if ($employeeId) {
+            fail_enrollment($pdo, $employeeId);
+        }
             $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
