@@ -1,5 +1,5 @@
 <?php
-// mqtt_listener.php
+// mqtt_listener.php changed
 //
 // Standalone, always-running process that maintains the MQTT connection
 // to the door lock device(s) and writes their events into MySQL. This is
