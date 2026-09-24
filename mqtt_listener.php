@@ -40,8 +40,20 @@ if (!function_exists('now_utc')) {
 if (!function_exists('get_db')) {
     function get_db(): PDO {
         static $pdo = null;
+
+        if (!empty($GLOBALS['_pdo_reset'])) {
+            $pdo = null;
+            unset($GLOBALS['_pdo_reset']);
+        }
+
         if ($pdo instanceof PDO) {
-            return $pdo;
+            try {
+                $pdo->query('SELECT 1');
+                return $pdo;
+            } catch (\Throwable $e) {
+                fwrite(STDERR, "[db] Connection lost, reconnecting...\n");
+                $pdo = null;
+            }
         }
 
         $dsn = sprintf(
@@ -54,11 +66,34 @@ if (!function_exists('get_db')) {
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_TIMEOUT => 10,
         ]);
         if (function_exists('seed_first_admin_if_needed')) {
             seed_first_admin_if_needed($pdo);
         }
+        fwrite(STDERR, "[db] Connected to database\n");
         return $pdo;
+    }
+}
+
+if (!function_exists('reset_db_connection')) {
+    function reset_db_connection(): void {
+        $GLOBALS['_pdo_reset'] = true;
+    }
+}
+
+if (!function_exists('refresh_db_if_needed')) {
+    function refresh_db_if_needed(PDO &$pdo): void {
+        try {
+            if ($pdo instanceof PDO) {
+                $pdo->query('SELECT 1');
+                return;
+            }
+        } catch (\Throwable $e) {
+            // fall through to reconnect
+        }
+
+        $pdo = get_db();
     }
 }
 
@@ -317,7 +352,8 @@ while (true) {
         $mqtt->connect($settings, true);
         echo "[mqtt] Connected. Listening on {$prefix}/{$deviceId}/status and {$prefix}/{$deviceId}/events ...\n";
 
-        $mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message) use ($pdo, $deviceId) {
+        $mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message) use (&$pdo, $deviceId) {
+            refresh_db_if_needed($pdo);
             $payload = json_decode($message, true);
             if (!is_array($payload)) {
                 fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
@@ -326,11 +362,19 @@ while (true) {
             try {
                 mqtt_upsert_status($pdo, $deviceId, $payload);
             } catch (\Throwable $e) {
-                fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$e->getMessage()}\n");
+                $errorMsg = $e->getMessage();
+                if (strpos($errorMsg, '2006') !== false || strpos($errorMsg, 'gone away') !== false || strpos($errorMsg, 'MySQL server has gone away') !== false) {
+                    reset_db_connection();
+                    $pdo = get_db();
+                    fwrite(STDERR, "[mqtt] Database connection lost on {$topic}, reconnected and will continue\n");
+                } else {
+                    fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$errorMsg}\n");
+                }
             }
         }, 1);
 
-        $mqtt->subscribe("{$prefix}/{$deviceId}/events", function (string $topic, string $message) use ($pdo, $mqtt, $prefix, $deviceId) {
+        $mqtt->subscribe("{$prefix}/{$deviceId}/events", function (string $topic, string $message) use (&$pdo, $mqtt, $prefix, $deviceId) {
+            refresh_db_if_needed($pdo);
             $payload = json_decode($message, true);
             if (!is_array($payload)) {
                 fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
@@ -345,7 +389,14 @@ while (true) {
                 try {
                     mqtt_handle_event($pdo, $mqtt, $prefix, $deviceId, $evt);
                 } catch (\Throwable $e) {
-                    fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$e->getMessage()}\n");
+                    $errorMsg = $e->getMessage();
+                    if (strpos($errorMsg, '2006') !== false || strpos($errorMsg, 'gone away') !== false || strpos($errorMsg, 'MySQL server has gone away') !== false) {
+                        reset_db_connection();
+                        $pdo = get_db();
+                        fwrite(STDERR, "[mqtt] Database connection lost on {$topic}, reconnected and will continue\n");
+                    } else {
+                        fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$errorMsg}\n");
+                    }
                 }
             }
         }, 1);
