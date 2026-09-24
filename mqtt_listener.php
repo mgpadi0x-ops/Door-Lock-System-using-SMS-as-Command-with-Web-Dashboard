@@ -40,17 +40,8 @@ if (!function_exists('now_utc')) {
 if (!function_exists('get_db')) {
     function get_db(): PDO {
         static $pdo = null;
-        
-        // Check if we have a stale connection and need to reconnect
         if ($pdo instanceof PDO) {
-            try {
-                // Simple ping query to verify connection is alive
-                $pdo->getAttribute(PDO::ATTR_CONNECTION_STATUS);
-                return $pdo;
-            } catch (\Throwable $e) {
-                fwrite(STDERR, "[db] Connection lost, reconnecting...\n");
-                $pdo = null;
-            }
+            return $pdo;
         }
 
         $dsn = sprintf(
@@ -59,29 +50,15 @@ if (!function_exists('get_db')) {
             env('DB_PORT', '3306'),
             env('DB_NAME', '')
         );
-        
-        try {
-            $pdo = new PDO($dsn, env('DB_USER', ''), env('DB_PASS', ''), [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]);
-            if (function_exists('seed_first_admin_if_needed')) {
-                seed_first_admin_if_needed($pdo);
-            }
-            fwrite(STDERR, "[db] Connected to database\n");
-        } catch (\Throwable $e) {
-            fwrite(STDERR, "[db] Connection failed: {$e->getMessage()}\n");
-            throw $e;
+        $pdo = new PDO($dsn, env('DB_USER', ''), env('DB_PASS', ''), [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        if (function_exists('seed_first_admin_if_needed')) {
+            seed_first_admin_if_needed($pdo);
         }
         return $pdo;
-    }
-}
-
-if (!function_exists('reset_db_connection')) {
-    function reset_db_connection(): void {
-        // Force reconnection on next get_db() call
-        $GLOBALS['_pdo_reset'] = true;
     }
 }
 
@@ -336,12 +313,7 @@ while (true) {
             try {
                 mqtt_upsert_status($pdo, $deviceId, $payload);
             } catch (\Throwable $e) {
-                $errorMsg = $e->getMessage();
-                if (strpos($errorMsg, '2006') !== false || strpos($errorMsg, 'gone away') !== false) {
-                    fwrite(STDERR, "[mqtt] Database connection lost on {$topic}, will reconnect on next event\n");
-                } else {
-                    fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$errorMsg}\n");
-                }
+                fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$e->getMessage()}\n");
             }
         }, 1);
 
@@ -360,12 +332,7 @@ while (true) {
                 try {
                     mqtt_handle_event($pdo, $mqtt, $prefix, $deviceId, $evt);
                 } catch (\Throwable $e) {
-                    $errorMsg = $e->getMessage();
-                    if (strpos($errorMsg, '2006') !== false || strpos($errorMsg, 'gone away') !== false) {
-                        fwrite(STDERR, "[mqtt] Database connection lost on {$topic}, will reconnect on next event\n");
-                    } else {
-                        fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$errorMsg}\n");
-                    }
+                    fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$e->getMessage()}\n");
                 }
             }
         }, 1);
