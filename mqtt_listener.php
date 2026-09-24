@@ -166,15 +166,19 @@ function is_list_array(array $arr): bool {
 
 function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
     $now = now_utc();
-        $sql = "INSERT INTO device_status (device_id, lock_state, battery, mode, guest_until, guest_schedule, connectivity, last_seen, last_synced, queue_depth)
-                            VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, :guest_schedule, 'online', :now1, :now2, :queue_depth)
+    $connectivity = (($payload['connectivity'] ?? 'online') === 'offline') ? 'offline' : 'online';
+    if ($connectivity === 'offline') {
+        prune_expired_device_commands($pdo, $deviceId);
+    }
+    $sql = "INSERT INTO device_status (device_id, lock_state, battery, mode, guest_until, guest_schedule, connectivity, last_seen, last_synced, queue_depth)
+                            VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, :guest_schedule, :connectivity, :now1, :now2, :queue_depth)
             ON DUPLICATE KEY UPDATE
                             lock_state = VALUES(lock_state),
               battery = VALUES(battery),
               mode = VALUES(mode),
               guest_until = VALUES(guest_until),
               guest_schedule = VALUES(guest_schedule),
-              connectivity = 'online',
+              connectivity = VALUES(connectivity),
               last_seen = VALUES(last_seen),
               last_synced = VALUES(last_synced),
               queue_depth = VALUES(queue_depth)";
@@ -186,6 +190,7 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
         'mode' => in_array(($payload['mode'] ?? ''), ['LOCK','UNLOCK','ADMIN','AUTHORIZED','GUEST'], true) ? $payload['mode'] : 'LOCK',
         'guest_until' => $payload['guest_until'] ?? null,
         'guest_schedule' => isset($payload['schedule']) ? json_encode($payload['schedule']) : null,
+        'connectivity' => $connectivity,
         'now1' => $now,
         'now2' => $now,
         'queue_depth' => $payload['queue_depth'] ?? 0,
@@ -258,13 +263,17 @@ function mqtt_insert_sms_event(PDO $pdo, array $row): void {
     $stmt->execute($row);
 }
 
-function prune_expired_device_commands(PDO $pdo): void {
-    $stmt = $pdo->prepare(
-        "DELETE FROM device_commands
+function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void {
+    $sql = "DELETE FROM device_commands
          WHERE status = 'pending'
-           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 15"
-    );
-    $stmt->execute();
+           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 45";
+    $params = [];
+    if ($deviceId !== null) {
+        $sql .= " AND device_id = ?";
+        $params[] = $deviceId;
+    }
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
 }
 
 function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $deviceId, array $payload): void {

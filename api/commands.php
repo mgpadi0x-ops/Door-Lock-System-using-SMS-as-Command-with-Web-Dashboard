@@ -67,6 +67,7 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
     $deviceRow->execute([$deviceId]);
     $deviceStatus = $deviceRow->fetch();
     if (!$deviceStatus || ($deviceStatus['connectivity'] ?? 'offline') !== 'online') {
+        prune_expired_device_commands($pdo);
         json_response(['error' => 'Device is offline or not responding'], 503);
     }
 
