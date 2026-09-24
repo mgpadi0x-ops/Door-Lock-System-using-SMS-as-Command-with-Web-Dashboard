@@ -262,7 +262,7 @@ function prune_expired_device_commands(PDO $pdo): void {
     $stmt = $pdo->prepare(
         "DELETE FROM device_commands
          WHERE status = 'pending'
-           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 45"
+           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 15"
     );
     $stmt->execute();
 }
