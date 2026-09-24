@@ -75,12 +75,24 @@ use PhpMqtt\Client\ConnectionSettings;
 $prefix = env('MQTT_TOPIC_PREFIX', 'devices');
 $deviceId = env('DEVICE_ID', 'front-door');
 
-$host = env('MQTT_HOST');
+$host = trim((string) env('MQTT_HOST', ''));
 $port = (int) env('MQTT_PORT', 8883);
-if (!$host) {
-    $parts = parse_url((string) env('MQTT_BROKER_URL', ''));
-    $host = $parts['host'] ?? 'localhost';
-    $port = $parts['port'] ?? $port;
+
+if ($host === '') {
+    $brokerUrl = trim((string) env('MQTT_BROKER_URL', ''));
+    if ($brokerUrl !== '') {
+        $normalized = preg_match('/^[a-z][a-z0-9+.-]*:\/\//i', $brokerUrl)
+            ? $brokerUrl
+            : 'mqtt://' . $brokerUrl;
+        $parts = parse_url($normalized);
+        $host = (string) ($parts['host'] ?? '');
+        $port = (int) ($parts['port'] ?? $port);
+    }
+}
+
+if ($host === '') {
+    fwrite(STDERR, "[mqtt] Missing MQTT_HOST or MQTT_BROKER_URL in Railway env. Refusing to connect to localhost. Set the real broker hostname and port in the service environment.\n");
+    exit(1);
 }
 
 $useTls = filter_var(env('MQTT_USE_TLS', 'true'), FILTER_VALIDATE_BOOLEAN);
@@ -103,7 +115,8 @@ if ($certPath && $keyPath) {
     $settings = $settings
         ->setTlsClientCertificateFile($certPath)
         ->setTlsClientCertificateKeyFile($keyPath);
-} elseif (env('MQTT_USERNAME')) {
+}
+if (env('MQTT_USERNAME')) {
     $settings = $settings
         ->setUsername(env('MQTT_USERNAME'))
         ->setPassword(env('MQTT_PASSWORD'));
@@ -300,7 +313,7 @@ while (true) {
     $mqtt = new MqttClient($host, $port, $clientId);
 
     try {
-        echo "[mqtt] Connecting to {$host}:{$port} ...\n";
+        echo "[mqtt] Connecting to {$host}:{$port} (tls=" . ($useTls ? 'true' : 'false') . ") ...\n";
         $mqtt->connect($settings, true);
         echo "[mqtt] Connected. Listening on {$prefix}/{$deviceId}/status and {$prefix}/{$deviceId}/events ...\n";
 
