@@ -10,11 +10,22 @@
 // access log only after the device confirms the requested mode.
 
 const DEVICE_VALID_MODES = ['LOCK', 'UNLOCK', 'ADMIN', 'AUTHORIZED', 'GUEST'];
+const DEVICE_COMMAND_TIMEOUT_SECONDS = 45;
+
+function prune_expired_device_commands(PDO $pdo): void {
+    $stmt = $pdo->prepare(
+        "DELETE FROM device_commands
+         WHERE status = 'pending'
+           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > :timeout"
+    );
+    $stmt->execute([':timeout' => DEVICE_COMMAND_TIMEOUT_SECONDS]);
+}
 
 function devices_set_mode(string $deviceId, array $authAdmin): void {
     require_once __DIR__ . '/../lib/mqtt.php';
 
     $pdo = get_db();
+    prune_expired_device_commands($pdo);
     if (single_device_id($pdo) !== $deviceId) {
         json_response(['error' => 'Device not found'], 404);
     }
@@ -52,6 +63,13 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
         }
     }
 
+    $deviceRow = $pdo->prepare('SELECT connectivity FROM device_status WHERE device_id = ?');
+    $deviceRow->execute([$deviceId]);
+    $deviceStatus = $deviceRow->fetch();
+    if (!$deviceStatus || ($deviceStatus['connectivity'] ?? 'offline') !== 'online') {
+        json_response(['error' => 'Device is offline or not responding'], 503);
+    }
+
     $commandId = bin2hex(random_bytes(16));
     $command = [
         'type' => in_array($mode, ['LOCK', 'UNLOCK'], true) ? $mode : 'ACCESS_POLICY',
@@ -74,15 +92,14 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
         $command['allowed_slots'] = array_values(array_filter(array_map('intval', $selected), fn($slot) => $slot > 0 && $slot < 128));
     }
 
+    if (!mqtt_publish_command($deviceId, $command)) {
+        json_response(['command_id' => $commandId, 'status' => 'failed', 'error' => 'Command could not be published'], 503);
+    }
+
     $stmt = $pdo->prepare('INSERT INTO device_commands
         (command_id,device_id,command_code,payload,requested_by,requested_at)
         VALUES (?,?,?,?,?,?)');
     $stmt->execute([$commandId, $deviceId, 'SET_MODE', json_encode($command), $authAdmin['username'], now_utc()]);
-    if (!mqtt_publish_command($deviceId, $command)) {
-        $pdo->prepare("UPDATE device_commands SET status='failed', failure_reason=? WHERE command_id=?")
-            ->execute(['Command could not be published', $commandId]);
-        json_response(['command_id' => $commandId, 'status' => 'failed'], 503);
-    }
 
     json_response(['command_id' => $commandId, 'status' => 'pending', 'mode' => $mode, 'guest_until' => $guestUntil], 202);
 }

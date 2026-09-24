@@ -11,23 +11,26 @@ function employees_list(): void {
     $pdo = get_db();
     ensure_enrollment_table($pdo);
     $employees = $pdo->query('SELECT id, name, role, status, created_at FROM employees ORDER BY name')->fetchAll();
-    $pending = $pdo->query(
-        "SELECT enrollment_id, employee_id AS id, name, role, 'unenrolled' AS status, status AS enrollment_status, created_at
-         FROM employee_enrollments WHERE status IN ('pending', 'failed') ORDER BY name"
-    )->fetchAll();
-    json_response(array_merge($employees, $pending));
+    json_response($employees);
 }
 
 function employees_enroll(): void {
     $body = read_json_body();
     $name = trim((string) ($body['name'] ?? ''));
     $role = trim((string) ($body['role'] ?? '')) ?: null;
+    $phone = trim((string) ($body['phone'] ?? '')) ?: null;
     if ($name === '') {
         json_response(['error' => 'name is required'], 400);
     }
+    if ($role === 'ADMIN' && $phone === '') {
+        json_response(['error' => 'phone is required when role is ADMIN'], 400);
+    }
+    if (strlen($name) > 40 || ($role !== null && !in_array($role, ['AUTHORIZED', 'ADMIN'], true))) {
+        json_response(['error' => 'name must be at most 40 characters and role must be ADMIN or AUTHORIZED'], 400);
+    }
 
     $pdo = get_db();
-    $enrollment = enrollment_create($pdo, $name, $role);
+    $enrollment = enrollment_create($pdo, $name, $role, $role === 'ADMIN' ? $phone : null);
     json_response($enrollment, 202);
 }
 
@@ -54,12 +57,19 @@ function employees_start_enrollment(string $enrollmentId): void {
         json_response(['error' => 'The door device is offline. Connect it before starting biometric scanning.'], 409);
     }
 
-    mqtt_publish_command($deviceId, [
+    $payload = [
         'type' => 'REGISTER',
         'employee_id' => $enrollment['employee_id'],
         'emp_id' => $enrollment['employee_id'],
         'name' => $enrollment['name'],
-    ]);
+        'role' => $enrollment['role'] ?: 'AUTHORIZED',
+    ];
+    if (($enrollment['role'] ?? '') === 'ADMIN' && !empty($enrollment['phone'])) {
+        $payload['phone'] = $enrollment['phone'];
+    }
+    if (!mqtt_publish_command($deviceId, $payload)) {
+        json_response(['error' => 'Device is offline or MQTT publish failed'], 503);
+    }
     json_response(['status' => 'scanning', 'enrollment_id' => $enrollmentId], 202);
 }
 
@@ -99,6 +109,7 @@ function employees_create(): void {
 
 function employees_update(string $id): void {
     $pdo = get_db();
+    prune_expired_device_commands($pdo);
     $stmt = $pdo->prepare('SELECT * FROM employees WHERE id = ?');
     $stmt->execute([$id]);
     $existing = $stmt->fetch();
@@ -124,6 +135,12 @@ function employees_update(string $id): void {
     }
     $commandId = bin2hex(random_bytes(16));
     $deviceId = single_device_id($pdo);
+    $deviceStatus = $pdo->prepare('SELECT connectivity FROM device_status WHERE device_id = ?');
+    $deviceStatus->execute([$deviceId]);
+    $deviceRow = $deviceStatus->fetch();
+    if (!$deviceRow || ($deviceRow['connectivity'] ?? 'offline') !== 'online') {
+        json_response(['error' => 'Device is offline; update remains unapplied'], 503);
+    }
     $payload = [
         'type' => 'UPDATE_USER',
         'command_id' => $commandId,
@@ -134,21 +151,20 @@ function employees_update(string $id): void {
         'role' => $role ?: 'AUTHORIZED',
         'active' => $status === 'active',
     ];
+    if (!mqtt_publish_command($deviceId, $payload)) {
+        json_response(['error' => 'Device is offline or MQTT publish failed'], 503);
+    }
     $stmt = $pdo->prepare('INSERT INTO device_commands
         (command_id,device_id,command_code,payload,requested_by,requested_at)
         VALUES (?,?,?,?,?,?)');
     $stmt->execute([$commandId, $deviceId, 'UPDATE_USER', json_encode($payload), null, now_utc()]);
-    if (!mqtt_publish_command($deviceId, $payload)) {
-        $pdo->prepare("UPDATE device_commands SET status='failed', failure_reason=? WHERE command_id=?")
-            ->execute(['Device is offline or MQTT publish failed', $commandId]);
-        json_response(['error' => 'Device is offline; update remains unapplied'], 503);
-    }
 
     json_response(['command_id' => $commandId, 'status' => 'pending']);
 }
 
 function employees_delete(string $id, array $authAdmin): void {
     $pdo = get_db();
+    prune_expired_device_commands($pdo);
     $stmt = $pdo->prepare('SELECT id, fingerprint_slot, fingerprint_slots FROM employees WHERE id = ?');
     $stmt->execute([$id]);
     $employee = $stmt->fetch();
@@ -170,16 +186,20 @@ function employees_delete(string $id, array $authAdmin): void {
         'fingerprint_slot' => (int)$employee['fingerprint_slot'],
         'fingerprint_slots' => array_values(array_map('intval', $fingerprintSlots)),
     ];
+    $deviceId = single_device_id($pdo);
+    $deviceStatus = $pdo->prepare('SELECT connectivity FROM device_status WHERE device_id = ?');
+    $deviceStatus->execute([$deviceId]);
+    $deviceRow = $deviceStatus->fetch();
+    if (!$deviceRow || ($deviceRow['connectivity'] ?? 'offline') !== 'online') {
+        json_response(['error' => 'Device is offline; deletion remains unsent'], 503);
+    }
+    if (!mqtt_publish_command($deviceId, $payload)) {
+        json_response(['error' => 'Device is offline or MQTT publish failed'], 503);
+    }
     $stmt = $pdo->prepare('INSERT INTO device_commands
         (command_id,device_id,command_code,payload,requested_by,requested_at)
         VALUES (?,?,?,?,?,?)');
-    $deviceId = single_device_id($pdo);
     $stmt->execute([$commandId, $deviceId, 'DELETE_USER', json_encode($payload), $authAdmin['username'] ?? null, now_utc()]);
-    if (!mqtt_publish_command($deviceId, $payload)) {
-        $pdo->prepare("UPDATE device_commands SET status='failed', failure_reason=? WHERE command_id=?")
-            ->execute(['Device is offline or MQTT publish failed', $commandId]);
-        json_response(['error' => 'Device is offline; deletion remains unsent'], 503);
-    }
     $pdo->prepare("UPDATE employees SET status='inactive' WHERE id=?")->execute([$id]);
     json_response(['command_id' => $commandId, 'status' => 'pending'], 202);
 }

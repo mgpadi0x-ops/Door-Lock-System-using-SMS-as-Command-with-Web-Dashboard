@@ -220,6 +220,22 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
     }
 }
 
+function mqtt_event_exists(PDO $pdo, string $eventId): bool {
+    if ($eventId === '') {
+        return false;
+    }
+
+    $stmt = $pdo->prepare('SELECT 1 FROM access_log WHERE event_id = ? LIMIT 1');
+    $stmt->execute([$eventId]);
+    if ($stmt->fetch()) {
+        return true;
+    }
+
+    $stmt = $pdo->prepare('SELECT 1 FROM sms_log WHERE event_id = ? LIMIT 1');
+    $stmt->execute([$eventId]);
+    return (bool) $stmt->fetch();
+}
+
 function mqtt_insert_access_event(PDO $pdo, array $row): void {
     $row['synced_at'] = now_utc();
     $stmt = $pdo->prepare(
@@ -242,11 +258,26 @@ function mqtt_insert_sms_event(PDO $pdo, array $row): void {
     $stmt->execute($row);
 }
 
+function prune_expired_device_commands(PDO $pdo): void {
+    $stmt = $pdo->prepare(
+        "DELETE FROM device_commands
+         WHERE status = 'pending'
+           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 45"
+    );
+    $stmt->execute();
+}
+
 function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $deviceId, array $payload): void {
+    prune_expired_device_commands($pdo);
     $eventId = $payload['event_id'] ?? null;
     $eventType = $payload['event_type'] ?? null;
     if (!$eventId || !$eventType) {
         fwrite(STDERR, "[mqtt] Dropped malformed event (missing event_id/event_type) from {$deviceId}\n");
+        return;
+    }
+
+    if (mqtt_event_exists($pdo, (string) $eventId)) {
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
 
@@ -285,20 +316,10 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
     }
 
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
-            $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
-        $name = trim((string)($payload['name'] ?? ''));
+        $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
+        $name = trim((string) ($payload['name'] ?? ''));
         if ($employeeId && $name !== '') {
             complete_enrollment($pdo, $employeeId);
-            $stmt = $pdo->prepare('INSERT INTO employees (id,name,role,status,created_at) VALUES (?,?,?,?,?)
-              ON DUPLICATE KEY UPDATE name=VALUES(name), role=VALUES(role), status=VALUES(status)');
-            $stmt->execute([$employeeId, $name, $payload['role'] ?? 'AUTHORIZED', 'active', now_utc()]);
-            if (isset($payload['fingerprint_slot'])) {
-                $slots = isset($payload['fingerprint_slots']) && is_array($payload['fingerprint_slots'])
-                    ? array_values(array_map('intval', $payload['fingerprint_slots']))
-                    : [(int)$payload['fingerprint_slot']];
-                $slot = $pdo->prepare('UPDATE employees SET fingerprint_slot = ?, fingerprint_slots = ? WHERE id = ?');
-                $slot->execute([$slots[0], json_encode($slots), $employeeId]);
-            }
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
