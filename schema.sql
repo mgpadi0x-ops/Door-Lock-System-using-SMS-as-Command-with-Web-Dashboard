@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS employees (
   id          VARCHAR(64) PRIMARY KEY,               -- internal key sent with the fingerprint enrollment command
   name        VARCHAR(255) NOT NULL,
   role        VARCHAR(255) NULL,
+  fingerprint_slot INT NULL,
+  fingerprint_slots JSON NULL,
   status      ENUM('active','inactive') NOT NULL DEFAULT 'active',
   created_at  DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -40,6 +42,7 @@ CREATE TABLE IF NOT EXISTS admins (
   username       VARCHAR(255) NULL UNIQUE,            -- dashboard login username (null = SMS-only admin)
   password_hash  VARCHAR(255) NULL,                   -- bcrypt hash (null until dashboard access is set up)
   mfa_secret     VARCHAR(255) NULL,                   -- base32 TOTP secret, set once MFA enrollment is confirmed
+  token_version  INT NOT NULL DEFAULT 0,              -- increment to revoke all existing JWTs
   added_by       VARCHAR(32) NULL,                    -- phone of the admin who added this one (null for the seed admin)
   added_at       DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -57,6 +60,10 @@ CREATE TABLE IF NOT EXISTS access_log (
   device_id         VARCHAR(64) NOT NULL,
   device_timestamp  VARCHAR(64) NULL,                  -- when the device says it happened
   synced_at         DATETIME NOT NULL,                 -- when the backend recorded it
+  source            VARCHAR(32) NULL,
+  actor_type        VARCHAR(32) NULL,
+  actor_id          VARCHAR(64) NULL,
+  actor_phone       VARCHAR(32) NULL,
   INDEX idx_access_log_device (device_id, synced_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -70,6 +77,10 @@ CREATE TABLE IF NOT EXISTS sms_log (
   device_id         VARCHAR(64) NOT NULL,
   device_timestamp  VARCHAR(64) NULL,
   synced_at         DATETIME NOT NULL,
+  source            VARCHAR(32) NULL,
+  actor_type        VARCHAR(32) NULL,
+  actor_id          VARCHAR(64) NULL,
+  actor_phone       VARCHAR(32) NULL,
   INDEX idx_sms_log_device (device_id, synced_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -77,10 +88,32 @@ CREATE TABLE IF NOT EXISTS device_status (
   device_id     VARCHAR(64) PRIMARY KEY,
   lock_state    VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
   battery       INT NULL,
-  mode          VARCHAR(32) NOT NULL DEFAULT 'NORMAL',
+  mode          ENUM('LOCK','UNLOCK','ADMIN','AUTHORIZED','GUEST') NOT NULL DEFAULT 'AUTHORIZED',
   guest_until   VARCHAR(64) NULL,                      -- ISO timestamp guest window ends; null outside GUEST mode
+  guest_schedule JSON NULL,
   connectivity  VARCHAR(16) DEFAULT 'offline',
   last_seen     DATETIME NULL,
   last_synced   DATETIME NULL,
   queue_depth   INT DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS auth_login_attempts (
+  id            BIGINT AUTO_INCREMENT PRIMARY KEY,
+  identifier    VARCHAR(255) NOT NULL,
+  succeeded     TINYINT(1) NOT NULL DEFAULT 0,
+  attempted_at  DATETIME NOT NULL,
+  INDEX idx_auth_attempts (identifier, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS device_commands (
+  command_id       VARCHAR(64) PRIMARY KEY,
+  device_id        VARCHAR(100) NOT NULL,
+  command_code     VARCHAR(32) NOT NULL,
+  payload          JSON NOT NULL,
+  status           ENUM('pending','confirmed','failed') NOT NULL DEFAULT 'pending',
+  requested_by     VARCHAR(100) NULL,
+  requested_at     DATETIME NOT NULL,
+  acknowledged_at  DATETIME NULL,
+  failure_reason   VARCHAR(255) NULL,
+  INDEX idx_device_commands_device (device_id, requested_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

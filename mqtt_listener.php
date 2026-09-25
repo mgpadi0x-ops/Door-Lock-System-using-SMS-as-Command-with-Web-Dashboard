@@ -210,8 +210,8 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
                 $detail .= ' with guest schedule';
             }
             $log = $pdo->prepare(
-                "INSERT INTO access_log (event_type, admin_phone, mode, detail, device_id, device_timestamp, synced_at)
-                 VALUES ('dashboard_command', ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO access_log (event_type, admin_phone, mode, detail, device_id, device_timestamp, synced_at, source, actor_type, actor_id, actor_phone)
+                 VALUES ('dashboard_command', ?, ?, ?, ?, ?, ?, 'dashboard', 'admin', ?, ?)"
             );
             $log->execute([
                 $commandRow['requested_by'] ?? null,
@@ -220,6 +220,8 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
                 $deviceId,
                 $payload['device_timestamp'] ?? null,
                 $now,
+                $commandRow['requested_by'] ?? null,
+                $commandRow['requested_by'] ?? null,
             ]);
         }
     }
@@ -241,25 +243,54 @@ function mqtt_event_exists(PDO $pdo, string $eventId): bool {
     return (bool) $stmt->fetch();
 }
 
+function mysql_table_columns(PDO $pdo, string $table): array {
+    $stmt = $pdo->query("SHOW COLUMNS FROM `{$table}`");
+    $columns = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $column) {
+        $columns[] = $column['Field'];
+    }
+    return $columns;
+}
+
 function mqtt_insert_access_event(PDO $pdo, array $row): void {
     $row['synced_at'] = now_utc();
-    $stmt = $pdo->prepare(
-        'INSERT IGNORE INTO access_log
-            (event_id, event_type, employee_id, admin_phone, mode, detail, device_id, device_timestamp, synced_at)
-         VALUES
-            (:event_id, :event_type, :employee_id, :admin_phone, :mode, :detail, :device_id, :device_timestamp, :synced_at)'
-    );
+    $columns = mysql_table_columns($pdo, 'access_log');
+    $select = [];
+    $values = [];
+    foreach (['event_id', 'event_type', 'employee_id', 'admin_phone', 'mode', 'detail', 'device_id', 'device_timestamp', 'synced_at', 'source', 'actor_type', 'actor_id', 'actor_phone'] as $field) {
+        if (!in_array($field, $columns, true)) {
+            continue;
+        }
+        $select[] = $field;
+        $values[] = ':' . $field;
+    }
+    if (empty($select)) {
+        return;
+    }
+    $row = array_intersect_key($row, array_flip($select));
+    $sql = 'INSERT IGNORE INTO access_log (' . implode(', ', $select) . ') VALUES (' . implode(', ', $values) . ')';
+    $stmt = $pdo->prepare($sql);
     $stmt->execute($row);
 }
 
 function mqtt_insert_sms_event(PDO $pdo, array $row): void {
     $row['synced_at'] = now_utc();
-    $stmt = $pdo->prepare(
-        'INSERT IGNORE INTO sms_log
-            (event_id, from_phone, command_raw, accepted, reason, device_id, device_timestamp, synced_at)
-         VALUES
-            (:event_id, :from_phone, :command_raw, :accepted, :reason, :device_id, :device_timestamp, :synced_at)'
-    );
+    $columns = mysql_table_columns($pdo, 'sms_log');
+    $select = [];
+    $values = [];
+    foreach (['event_id', 'from_phone', 'command_raw', 'accepted', 'reason', 'device_id', 'device_timestamp', 'synced_at', 'source', 'actor_type', 'actor_id', 'actor_phone'] as $field) {
+        if (!in_array($field, $columns, true)) {
+            continue;
+        }
+        $select[] = $field;
+        $values[] = ':' . $field;
+    }
+    if (empty($select)) {
+        return;
+    }
+    $row = array_intersect_key($row, array_flip($select));
+    $sql = 'INSERT IGNORE INTO sms_log (' . implode(', ', $select) . ') VALUES (' . implode(', ', $values) . ')';
+    $stmt = $pdo->prepare($sql);
     $stmt->execute($row);
 }
 
@@ -352,17 +383,31 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
             'reason' => $payload['reason'] ?? null,
             'device_id' => $deviceId,
             'device_timestamp' => $payload['device_timestamp'] ?? null,
+            'source' => 'device',
+            'actor_type' => 'sms',
+            'actor_id' => $payload['from_phone'] ?? null,
+            'actor_phone' => $payload['from_phone'] ?? null,
         ]);
     } else {
+        $actorPhone = $payload['admin_phone'] ?? $payload['actor_phone'] ?? $payload['from_phone'] ?? $payload['phone'] ?? null;
+        $employeeId = $payload['employee_id'] ?? $payload['actor_id'] ?? null;
+        $mode = $payload['mode'] ?? null;
+        if (($eventType === 'fingerprint' || $eventType === 'key_override') && empty($employeeId) && !empty($payload['actor_id'])) {
+            $employeeId = $payload['actor_id'];
+        }
         mqtt_insert_access_event($pdo, [
             'event_id' => $eventId,
             'event_type' => $eventType,
-            'employee_id' => $payload['employee_id'] ?? null,
-            'admin_phone' => $payload['admin_phone'] ?? null,
-            'mode' => $payload['mode'] ?? null,
-            'detail' => $payload['detail'] ?? null,
+            'employee_id' => $employeeId,
+            'admin_phone' => $actorPhone,
+            'mode' => $mode,
+            'detail' => $payload['detail'] ?? $payload['reason'] ?? null,
             'device_id' => $deviceId,
             'device_timestamp' => $payload['device_timestamp'] ?? null,
+            'source' => $payload['source'] ?? 'device',
+            'actor_type' => $payload['actor_type'] ?? ($employeeId ? 'employee' : 'device'),
+            'actor_id' => $payload['actor_id'] ?? $employeeId ?? $deviceId,
+            'actor_phone' => $actorPhone,
         ]);
     }
 

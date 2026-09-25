@@ -189,6 +189,21 @@ function renderSyncPill(devices) {
     : `<span class="pill-dot dot-offline"></span> no device online`;
 }
 
+function lastCommandSummary(command) {
+  if (!command) return 'No command';
+  try {
+    const payload = command.payload ? JSON.parse(command.payload) : {};
+    const mode = payload.mode || payload.command_code || command.command_code || 'command';
+    const actor = payload.requested_by || payload.issued_by || payload.actor_id || payload.admin_phone || payload.from_phone || command.requested_by || 'system';
+    const status = command.status || 'pending';
+    const reason = command.failure_reason ? `: ${command.failure_reason}` : '';
+    return `${actor} · ${mode} · ${status}${reason}`;
+  } catch (err) {
+    const status = command.status || 'pending';
+    return `${command.command_code || 'command'} · ${status}${command.failure_reason ? `: ${command.failure_reason}` : ''}`;
+  }
+}
+
 function renderDeviceCards(devices) {
   const container = document.getElementById('deviceCards');
   if (devices.length === 0) {
@@ -207,7 +222,7 @@ function renderDeviceCards(devices) {
       </div>
       <div class="stat-row"><span class="stat-label">Mode</span><span class="stat-value mode-${d.mode}">${d.mode}</span></div>
       <div class="stat-row"><span class="stat-label">Physical lock state</span><span class="stat-value">${escapeHtml(d.lock_state || 'UNKNOWN')}</span></div>
-      ${d.last_command ? `<div class="stat-row"><span class="stat-label">Last command</span><span class="stat-value">${escapeHtml(d.last_command.status)}${d.last_command.failure_reason ? `: ${escapeHtml(d.last_command.failure_reason)}` : ''}</span></div>` : ''}
+      ${d.last_command ? `<div class="stat-row"><span class="stat-label">Last command</span><span class="stat-value">${escapeHtml(lastCommandSummary(d.last_command))}</span></div>` : ''}
       ${d.mode === 'GUEST' && d.guest_until ? `<div class="stat-row"><span class="stat-label">Guest window ends</span><span class="stat-value">${formatTime(d.guest_until)}</span></div>` : ''}
       <div class="stat-row"><span class="stat-label">Battery</span><span class="stat-value">${d.battery != null ? d.battery + '%' : '—'}</span></div>
       <div class="stat-row"><span class="stat-label">Offline queue depth</span><span class="stat-value">${d.queue_depth ?? 0}</span></div>
@@ -232,11 +247,13 @@ function renderLogTail(elementId, rows) {
 }
 
 function logSummary(r) {
-  if (r.event_type === 'fingerprint') return `Employee ${r.employee_id || '?'} · ${r.device_id}`;
-  if (r.event_type === 'key_override') return `Manual key used · ${r.device_id}`;
-  if (r.event_type === 'guest_access') return `Guest entry · ${r.device_id}`;
-  if (r.event_type === 'dashboard_command') return `${r.admin_phone || 'admin'} set mode ${r.mode} · ${r.detail || ''}`;
-  return r.detail || r.device_id;
+  const actor = r.admin_phone || r.from_phone || r.employee_id || r.actor_id || r.device_id || 'system';
+  if (r.event_type === 'fingerprint') return `Employee ${r.employee_id || '?'} · ${r.detail || 'fingerprint access'} · ${actor}`;
+  if (r.event_type === 'key_override') return `Manual key used · ${actor} · ${r.detail || ''}`;
+  if (r.event_type === 'guest_access') return `Guest entry · ${actor} · ${r.detail || ''}`;
+  if (r.event_type === 'dashboard_command') return `${actor} set mode ${r.mode || 'unknown'} · ${r.detail || ''}`;
+  if (r.event_type === 'sms_command') return `SMS from ${r.from_phone || actor} · ${r.command_raw || r.reason || r.detail || ''}`;
+  return `${actor} · ${r.detail || r.device_id}`;
 }
 
 // ============================================================
