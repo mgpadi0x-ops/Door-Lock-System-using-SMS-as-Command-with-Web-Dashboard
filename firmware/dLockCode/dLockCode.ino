@@ -18,6 +18,7 @@
 
 enum class LockState : uint8_t { UNKNOWN, LOCKED, UNLOCK_REQUESTED, UNLOCKED, LOCK_REQUESTED, FAULT };
 enum class LockMode : uint8_t { LOCK, UNLOCK, ADMIN, AUTHORIZED, GUEST };
+enum class DeviceWorkflow : uint8_t { IDLE, ENROLLING, COMMAND_PENDING, SYSTEM_ALERT };
 
 const char *lockStateName(LockState state) {
   switch (state) {
@@ -126,6 +127,8 @@ String lastEnrollmentName;
 String lastEnrollmentRole;
 String lastEnrollmentPhone;
 bool accessEventSent = false;
+DeviceWorkflow deviceWorkflow = DeviceWorkflow::IDLE;
+String deviceWorkflowDetail;
 uint32_t unlockStartedAt = 0;
 uint32_t lastWifiAttempt = 0;
 uint32_t lastMqttAttempt = 0;
@@ -864,6 +867,8 @@ void collectIdleStatusMessages(String messages[], uint8_t &count) {
 void updateIdleDisplay() {
   if (!lcdReady) return;
 
+  if (deviceWorkflow != DeviceWorkflow::IDLE) return;
+
   // A transient message (showLcdMomentary) holds the screen briefly before
   // the idle screen takes back over. Persistent messages from showLcd() are
   // intentionally left alone until another explicit LCD update replaces them.
@@ -1151,6 +1156,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     }
     saveSmsPolicy();
   } else if (strcmp(type, "STATUS_REQUEST") == 0) {
+   clearDeviceWorkflow();
     publishStatus();
   } else if (strcmp(type, "DELETE_USER") == 0) {
     const uint16_t slot = document["fingerprint_slot"] | 0;
@@ -1308,14 +1314,24 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       queueNewEvent("dashboard_command", "Mode changed to " + mode);
     } else acknowledgeCommand(false, "Invalid mode");
   } else if (strcmp(type, "LOCK") == 0) {
+    setDeviceWorkflow(DeviceWorkflow::COMMAND_PENDING, "LOCK", "REQUESTED");
     const bool success = lockController.requestLock();
+    if (success) {
+      showLcdMomentary("LOCK REQUESTED", "WAITING...");
+    }
     acknowledgeCommand(success, success ? "Lock requested" : "Lock unavailable");
+    clearDeviceWorkflow();
   } else if (strcmp(type, "UNLOCK") == 0) {
+    setDeviceWorkflow(DeviceWorkflow::COMMAND_PENDING, "UNLOCK", "REQUESTED");
     activeEmployeeId = document["employee_id"] | "";
     activeEmployeeName = document["issued_by"] | "dashboard";
     unlockStartedAt = millis();
     const bool success = lockController.requestUnlock();
+    if (success) {
+      showLcdMomentary("UNLOCK REQUESTED", "WAITING...");
+    }
     acknowledgeCommand(success, success ? "Unlock requested" : "Unlock unavailable");
+    clearDeviceWorkflow();
   }
 }
 
@@ -1364,6 +1380,7 @@ int findFreeSlot() {
 
 bool ensureFingerprintReady() {
   if (fingerprintReady) return true;
+  deviceWorkflow = DeviceWorkflow::ENROLLING;
   fingerprintReady = fingerprint.verifyPassword();
   if (!fingerprintReady) {
     Serial.println(F("Fingerprint probe failed during enrollment setup."));
@@ -1419,10 +1436,13 @@ bool enrollOneFingerprint(uint16_t slot) {
 bool enrollFingerprint(const String &name, const String &role, const String &employeeId, uint16_t &slot) {
   lastEnrollmentSlotCount = 0;
   uint16_t enrolledSlots[3] = {};
+  enrollmentInProgress = true;
   for (uint8_t index = 0; index < 3; index++) {
     enrolledSlots[index] = findFreeSlot();
     if (enrolledSlots[index] == 0 || !enrollOneFingerprint(enrolledSlots[index])) {
       for (uint8_t cleanup = 0; cleanup < index; cleanup++) fingerprint.deleteModel(enrolledSlots[cleanup]);
+      enrollmentInProgress = false;
+      clearDeviceWorkflow();
       return false;
     }
     fingerprintNames.putString(String(enrolledSlots[index]).c_str(), name.c_str());
@@ -1430,7 +1450,7 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
     fingerprintIds.putString(String(enrolledSlots[index]).c_str(), employeeId.c_str());
     fingerprintActive.putBool(String(enrolledSlots[index]).c_str(), true);
     authorizedSlots[enrolledSlots[index]] = true;
-    showLcd("FINGER SAVED", String(index + 1) + "/3 NEXT");
+    setDeviceWorkflow(DeviceWorkflow::ENROLLING, "FINGER SAVED", String(index + 1) + "/3 NEXT");
   }
   slot = enrolledSlots[0];
   if (role == "ADMIN" && adminSlot() == 0) {
@@ -1446,6 +1466,8 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
   lastEnrollmentName = name;
   lastEnrollmentRole = role;
   hasTemplates = true;
+  enrollmentInProgress = false;
+  clearDeviceWorkflow();
   return true;
 }
 
