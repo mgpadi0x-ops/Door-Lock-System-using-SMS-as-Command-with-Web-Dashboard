@@ -106,11 +106,25 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
 }
 
 function devices_command_status(string $deviceId, string $commandId): void {
-    $stmt = get_db()->prepare("SELECT command_id,status,JSON_UNQUOTE(JSON_EXTRACT(payload,'$.mode')) AS mode,
+    $pdo = get_db();
+    $stmt = $pdo->prepare("SELECT command_id,status,JSON_UNQUOTE(JSON_EXTRACT(payload,'$.mode')) AS mode,
       requested_at,acknowledged_at,failure_reason
       FROM device_commands WHERE device_id=? AND command_id=?");
     $stmt->execute([$deviceId, $commandId]);
     $row = $stmt->fetch();
     if (!$row) json_response(['error' => 'Command not found'], 404);
+
+    if (($row['status'] ?? '') === 'pending') {
+        $ageSeconds = strtotime('now') - strtotime((string) $row['requested_at']);
+        if ($ageSeconds > DEVICE_COMMAND_TIMEOUT_SECONDS) {
+            $mark = $pdo->prepare("UPDATE device_commands
+                SET status='failed', acknowledged_at=?, failure_reason='Device timed out waiting for confirmation'
+                WHERE device_id=? AND command_id=? AND status='pending'");
+            $mark->execute([now_utc(), $deviceId, $commandId]);
+            $row['status'] = 'failed';
+            $row['failure_reason'] = 'Device timed out waiting for confirmation';
+        }
+    }
+
     json_response($row);
 }

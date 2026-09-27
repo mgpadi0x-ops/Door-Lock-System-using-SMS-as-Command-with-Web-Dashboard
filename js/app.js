@@ -439,8 +439,8 @@ async function sendModeCommand(mode, extra = {}) {
       if (++tries > 20) {
         clearInterval(timer);
         commandButtons.forEach((button) => { button.disabled = false; });
-        feedback.className = 'feedback helptext pending';
-        feedback.textContent = `Pending: ${mode}; no device confirmation yet.`;
+        feedback.className = 'feedback helptext error-text';
+        feedback.textContent = `Timeout waiting for device confirmation: ${mode}. The device may be offline or not responding.`;
         return;
       }
       try {

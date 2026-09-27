@@ -37,7 +37,7 @@ function devices_list(): void {
     $stmt->execute([$deviceId]);
     $row = $stmt->fetch();
     if ($row) {
-        $cmd = $pdo->prepare('SELECT command_id,status,command_code,requested_at,failure_reason
+        $cmd = $pdo->prepare('SELECT command_id,status,command_code,payload,requested_by,requested_at,failure_reason
           FROM device_commands WHERE device_id=? ORDER BY requested_at DESC LIMIT 1');
         $cmd->execute([$deviceId]);
         $row['last_command'] = $cmd->fetch() ?: null;
@@ -56,7 +56,7 @@ function devices_get(string $id): void {
     if (!$row) {
         json_response(['error' => 'Device not found'], 404);
     }
-    $cmd = $pdo->prepare('SELECT command_id,status,command_code,requested_at,failure_reason
+    $cmd = $pdo->prepare('SELECT command_id,status,command_code,payload,requested_by,requested_at,failure_reason
       FROM device_commands WHERE device_id=? ORDER BY requested_at DESC LIMIT 1');
     $cmd->execute([$id]);
     $row['last_command'] = $cmd->fetch() ?: null;

@@ -295,9 +295,12 @@ function mqtt_insert_sms_event(PDO $pdo, array $row): void {
 }
 
 function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void {
-    $sql = "DELETE FROM device_commands
-         WHERE status = 'pending'
-           AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 45";
+    $sql = "UPDATE device_commands
+             SET status = 'failed',
+                 acknowledged_at = NOW(),
+                 failure_reason = 'Device timed out waiting for confirmation'
+             WHERE status = 'pending'
+               AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > 45";
     $params = [];
     if ($deviceId !== null) {
         $sql .= " AND device_id = ?";
