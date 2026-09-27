@@ -803,9 +803,28 @@ void showLcd(const String &line1, const String &line2) {
 // the idle marquee/status screen. Used for transient status updates (Wi-Fi
 // state changes, access results, faults) so the idle screen isn't stuck off.
 void showLcdMomentary(const String &line1, const String &line2) {
+  if (deviceWorkflow != DeviceWorkflow::IDLE) return;
   lcdIdleActive = false;
   transientShownAt = millis();
   renderLcd(line1, line2);
+}
+
+void setDeviceWorkflow(DeviceWorkflow workflow, const String &line1 = "", const String &line2 = "") {
+  deviceWorkflow = workflow;
+  deviceWorkflowDetail = line2;
+  if (workflow == DeviceWorkflow::IDLE) {
+    lcdIdleActive = true;
+    transientShownAt = 0;
+    resumeIdleDisplay();
+    return;
+  }
+  lcdIdleActive = false;
+  transientShownAt = 0;
+  renderLcd(line1, line2);
+}
+
+void clearDeviceWorkflow() {
+  setDeviceWorkflow(DeviceWorkflow::IDLE);
 }
 
 void showProductionNotice(const String &line1, const String &line2 = "", bool persistent = false) {
@@ -818,7 +837,7 @@ void showProductionNotice(const String &line1, const String &line2 = "", bool pe
     Serial.println();
   }
   if (persistent) {
-    showLcd(line1, line2);
+    setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT, line1, line2);
   } else {
     showLcdMomentary(line1, line2);
   }
@@ -1156,7 +1175,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     }
     saveSmsPolicy();
   } else if (strcmp(type, "STATUS_REQUEST") == 0) {
-   clearDeviceWorkflow();
+    clearDeviceWorkflow();
     publishStatus();
   } else if (strcmp(type, "DELETE_USER") == 0) {
     const uint16_t slot = document["fingerprint_slot"] | 0;
@@ -1275,6 +1294,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     } else acknowledgeCommand(false, "Invalid or non-persistent mode");
   } else if (strcmp(type, "REGISTER") == 0 || strcmp(type, "ENROLL") == 0) {
     enrollmentInProgress = true;
+    setDeviceWorkflow(DeviceWorkflow::ENROLLING, "ENROLL", "STARTING...");
     enrollmentEmployeeId = document["employee_id"] | document["emp_id"] | newId("employee");
     enrollmentName = document["name"] | "Unknown";
     enrollmentRole = document["role"] | "AUTHORIZED";
@@ -1288,10 +1308,16 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     uint16_t slot = 0;
     const bool success = enrollFingerprint(name, role, employeeId, slot);
     enrollmentInProgress = false;
+    if (success) {
+      setDeviceWorkflow(DeviceWorkflow::COMMAND_PENDING, "ENROLLMENT OK", name);
+    } else {
+      setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT, "ENROLLMENT FAILED", "CHECK SENSOR");
+    }
     queueNewEvent(success ? "enrollment_success" : "enrollment_failed",
                   success ? "Fingerprint enrolled" : "Fingerprint enrollment failed", employeeId, success);
     acknowledgeCommand(success, success ? "Enrollment complete" : "Enrollment failed");
     publishStatus();
+    clearDeviceWorkflow();
   } else if (strcmp(type, "MODE") == 0 || strcmp(type, "SET_MODE") == 0) {
     LockMode requestedMode;
     String mode = document["mode"] | "AUTHORIZED";
