@@ -29,6 +29,7 @@ function device_with_computed_connectivity(?array $row): ?array {
 
 function devices_list(): void {
     $pdo = get_db();
+    prune_expired_device_commands($pdo);
     $deviceId = single_device_id($pdo);
     if (!$deviceId) {
         json_response([]);
@@ -47,6 +48,7 @@ function devices_list(): void {
 
 function devices_get(string $id): void {
     $pdo = get_db();
+    prune_expired_device_commands($pdo);
     if (single_device_id($pdo) !== $id) {
         json_response(['error' => 'Device not found'], 404);
     }

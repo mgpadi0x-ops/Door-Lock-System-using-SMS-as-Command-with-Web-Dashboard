@@ -440,7 +440,13 @@ async function sendModeCommand(mode, extra = {}) {
         clearInterval(timer);
         commandButtons.forEach((button) => { button.disabled = false; });
         feedback.className = 'feedback helptext error-text';
-        feedback.textContent = `Timeout waiting for device confirmation: ${mode}. The device may be offline or not responding.`;
+        feedback.textContent = `Command timed out and was dropped: ${mode}. The device did not confirm within the allowed window.`;
+        try {
+          await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
+          loadOverview();
+        } catch (_) {
+          // Best-effort refresh; the backend timeout cleanup is authoritative.
+        }
         return;
       }
       try {
@@ -456,6 +462,7 @@ async function sendModeCommand(mode, extra = {}) {
           commandButtons.forEach((button) => { button.disabled = false; });
           feedback.className = 'feedback helptext error-text';
           feedback.textContent = `Device command failed: ${state.failure_reason || 'unknown reason'}.`;
+          loadOverview();
         }
       } catch (_) { /* retain pending state while the device is unavailable */ }
     }, 1500);

@@ -14,7 +14,10 @@ const DEVICE_COMMAND_TIMEOUT_SECONDS = 45;
 
 function prune_expired_device_commands(PDO $pdo): void {
     $stmt = $pdo->prepare(
-        "DELETE FROM device_commands
+        "UPDATE device_commands
+         SET status = 'failed',
+             acknowledged_at = NOW(),
+             failure_reason = 'Device timed out waiting for confirmation'
          WHERE status = 'pending'
            AND TIMESTAMPDIFF(SECOND, requested_at, NOW()) > :timeout"
     );
