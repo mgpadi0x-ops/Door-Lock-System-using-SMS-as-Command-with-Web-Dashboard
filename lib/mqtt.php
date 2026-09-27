@@ -43,9 +43,9 @@ function mqtt_build_client(string $clientId): \PhpMqtt\Client\MqttClient {
 }
 
 function mqtt_resolve_host_port(): array {
-    $host = env('MQTT_HOST');
+    $host = trim((string) env('MQTT_HOST', ''));
     $port = (int) env('MQTT_PORT', 8883);
-    if (!$host) {
+    if ($host === '') {
         $brokerUrl = trim((string) env('MQTT_BROKER_URL', ''));
         if ($brokerUrl !== '') {
             // parse_url() treats a bare hostname as a path unless it has a
@@ -56,12 +56,12 @@ function mqtt_resolve_host_port(): array {
                     ? $brokerUrl
                     : 'mqtt://' . $brokerUrl
             );
-            $host = $parts['host'] ?? $brokerUrl;
-            $port = $parts['port'] ?? $port;
+            $host = trim((string) ($parts['host'] ?? ''));
+            $port = (int) ($parts['port'] ?? $port);
         }
     }
-    if (!$host) {
-        $host = 'localhost';
+    if ($host === '') {
+        throw new RuntimeException('MQTT_HOST or MQTT_BROKER_URL is not configured. The production broker must be set explicitly.');
     }
     return [$host, $port];
 }

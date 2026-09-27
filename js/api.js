@@ -46,7 +46,9 @@ async function apiFetch(path, options = {}) {
   const body = res.status === 204 ? null : await res.json().catch(() => null);
 
   if (!res.ok) {
-    throw new Error((body && body.error) || `Request failed (${res.status})`);
+    const error = new Error((body && body.error) || `Request failed (${res.status})`);
+    if (body && body.code) error.code = body.code;
+    throw error;
   }
 
   return body;
