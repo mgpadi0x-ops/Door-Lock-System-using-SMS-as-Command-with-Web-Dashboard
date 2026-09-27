@@ -183,6 +183,7 @@ String lastRenderedLine2;
 String fitLcdLine(String text);
 void showLcd(const String &line1, const String &line2 = "");
 void showLcdMomentary(const String &line1, const String &line2 = "");
+void showProductionNotice(const String &line1, const String &line2 = "", bool persistent = false);
 void resumeIdleDisplay();
 void collectIdleStatusMessages(String messages[], uint8_t &count);
 void updateIdleDisplay();
@@ -803,7 +804,7 @@ void showLcd(const String &line1, const String &line2) {
 // the idle marquee/status screen. Used for transient status updates (Wi-Fi
 // state changes, access results, faults) so the idle screen isn't stuck off.
 void showLcdMomentary(const String &line1, const String &line2) {
-  if (deviceWorkflow != DeviceWorkflow::IDLE) return;
+  if (deviceWorkflow != DeviceWorkflow::IDLE && deviceWorkflow != DeviceWorkflow::ENROLLING) return;
   lcdIdleActive = false;
   transientShownAt = millis();
   renderLcd(line1, line2);
@@ -827,7 +828,7 @@ void clearDeviceWorkflow() {
   setDeviceWorkflow(DeviceWorkflow::IDLE);
 }
 
-void showProductionNotice(const String &line1, const String &line2 = "", bool persistent = false) {
+void showProductionNotice(const String &line1, const String &line2, bool persistent) {
   Serial.print(F("PROD: "));
   Serial.print(line1);
   if (line2.length() > 0) {
@@ -837,7 +838,11 @@ void showProductionNotice(const String &line1, const String &line2 = "", bool pe
     Serial.println();
   }
   if (persistent) {
-    setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT, line1, line2);
+    if (deviceWorkflow == DeviceWorkflow::ENROLLING || deviceWorkflow == DeviceWorkflow::COMMAND_PENDING) {
+      setDeviceWorkflow(DeviceWorkflow::ENROLLING, line1, line2);
+    } else {
+      setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT, line1, line2);
+    }
   } else {
     showLcdMomentary(line1, line2);
   }
@@ -1429,14 +1434,14 @@ void serviceDuringEnrollment() {
 }
 
 bool enrollOneFingerprint(uint16_t slot) {
-  showProductionNotice("ENROLL", "PLACE FINGER", true);
+  setDeviceWorkflow(DeviceWorkflow::ENROLLING, "ENROLL", "PLACE FINGER");
   uint32_t started = millis();
   while (millis() - started < 30000 && fingerprint.getImage() != FINGERPRINT_OK) {
     serviceDuringEnrollment();
     delay(80);
   }
   if (millis() - started >= 30000 || fingerprint.image2Tz(1) != FINGERPRINT_OK) return false;
-  showProductionNotice("REMOVE FINGER", "WAIT", true);
+  setDeviceWorkflow(DeviceWorkflow::ENROLLING, "REMOVE FINGER", "WAIT");
   started = millis();
   while (millis() - started < 10000) {
     if (fingerprint.getImage() == FINGERPRINT_NOFINGER) break;
@@ -1448,7 +1453,7 @@ bool enrollOneFingerprint(uint16_t slot) {
     Serial.println(F("Enrollment timed out waiting for finger removal."));
     return false;
   }
-  showProductionNotice("SAME FINGER", "PLACE AGAIN", true);
+  setDeviceWorkflow(DeviceWorkflow::ENROLLING, "SAME FINGER", "PLACE AGAIN");
   started = millis();
   while (millis() - started < 30000 && fingerprint.getImage() != FINGERPRINT_OK) {
     serviceDuringEnrollment();
