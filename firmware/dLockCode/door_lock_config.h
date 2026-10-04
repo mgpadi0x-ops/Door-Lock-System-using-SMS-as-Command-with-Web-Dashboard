@@ -54,10 +54,10 @@ constexpr char WIFI_SSID[] = "";
 constexpr char WIFI_PASSWORD[] = "";
 
 // MQTT Credentials
-constexpr char MQTT_HOST[] = "ebdbd93ee71e4cb9b15114e3939beb01.s1.eu.hivemq.cloud";
+constexpr char MQTT_HOST[] = "******************.s1.eu.hivemq.cloud";
 constexpr uint16_t MQTT_PORT = 8883;
-constexpr char MQTT_USERNAME[] = "hivemq.webclient.1787960273407";
-constexpr char MQTT_PASSWORD[] = "hk&NOMDLftwhnXJF!pYZKdIjZ$bsvRFG";
+constexpr char MQTT_USERNAME[] = "hivemq.webclient.************";
+constexpr char MQTT_PASSWORD[] = "***********************";
 constexpr char MQTT_CA_CERT[] = "";
 constexpr bool MQTT_TLS_INSECURE = true;
 }  

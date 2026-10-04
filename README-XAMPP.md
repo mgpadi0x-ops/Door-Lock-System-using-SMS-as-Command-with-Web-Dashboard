@@ -106,8 +106,7 @@ auto-detect their own base path from the URL.
 4. Open its **Import** tab, choose `schema.sql` from this project, click
   **Go**. This creates all application tables, including `device_commands`
   and `auth_login_attempts` — no seed data yet. For an existing database,
-  apply `migrations/001_device_commands_and_modes.sql` and
-  `migrations/002_auth_hardening.sql` as well.
+  apply `migrations/001_device_commands_and_modes.sql`.
 
 ## 5. Configure `.env`
 

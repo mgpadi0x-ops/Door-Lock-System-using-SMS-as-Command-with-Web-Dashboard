@@ -75,6 +75,8 @@ function devices_refresh(string $id, array $authAdmin): void {
         json_response(['error' => 'Device not found'], 404);
     }
 
-    mqtt_publish_command($id, ['type' => 'STATUS_REQUEST', 'requested_by' => $authAdmin['username']]);
+    if (!mqtt_publish_command($id, ['type' => 'STATUS_REQUEST', 'requested_by' => $authAdmin['username']])) {
+        json_response(['error' => 'Status request could not be published'], 503);
+    }
     json_response(['message' => 'Status request sent'], 202);
 }
