@@ -361,8 +361,8 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
         $name = trim((string) ($payload['name'] ?? ''));
-        if ($employeeId && $name !== '') {
-            complete_enrollment($pdo, $employeeId);
+        if (!$employeeId || $name === '' || !complete_enrollment($pdo, (string) $employeeId, $payload)) {
+            throw new RuntimeException('Enrollment result is incomplete or could not be persisted');
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;

@@ -42,36 +42,47 @@ function enrollment_status(PDO $pdo, string $enrollmentId): ?array {
     return $stmt->fetch() ?: null;
 }
 
-function complete_enrollment(PDO $pdo, string $employeeId): void {
+function complete_enrollment(PDO $pdo, string $employeeId, array $result = []): bool {
     ensure_enrollment_table($pdo);
     $stmt = $pdo->prepare('SELECT * FROM employee_enrollments WHERE employee_id = ? AND status = ?');
     $stmt->execute([$employeeId, 'pending']);
     $pending = $stmt->fetch();
-    if (!$pending) {
-        return;
+    $name = trim((string) ($pending['name'] ?? $result['name'] ?? ''));
+    $role = (string) ($pending['role'] ?? $result['role'] ?? 'AUTHORIZED');
+    $phone = $pending['phone'] ?? ($result['phone'] ?? null);
+    if ($name === '' || strlen($name) > 40 || !in_array($role, ['ADMIN', 'AUTHORIZED'], true)) return false;
+
+    $primarySlot = (int) ($result['fingerprint_slot'] ?? 0);
+    $slots = $result['fingerprint_slots'] ?? [];
+    if (!is_array($slots) || count($slots) > 3) return false;
+    $slots = array_values(array_unique(array_map('intval', $slots)));
+    if ($slots === [] && $primarySlot > 0) $slots = [$primarySlot];
+    foreach ($slots as $slot) {
+        if ($slot < 1 || $slot >= 128) return false;
     }
+    if ($primarySlot < 1 || $primarySlot >= 128 || !in_array($primarySlot, $slots, true)) return false;
+    $slotsJson = json_encode($slots);
+    $createdAt = $pending['created_at'] ?? now_utc();
 
     $pdo->beginTransaction();
     try {
-        if (($pending['role'] ?? '') === 'ADMIN') {
-            $phone = trim((string) ($pending['phone'] ?? ''));
-            if ($phone !== '') {
-                $stmt = $pdo->prepare(
-                    'INSERT INTO admins (phone, name, username, password_hash, added_by, added_at)
-                     VALUES (?, ?, NULL, NULL, NULL, ?)
-                     ON DUPLICATE KEY UPDATE name = VALUES(name), username = COALESCE(username, VALUES(username)), password_hash = COALESCE(password_hash, VALUES(password_hash)), added_by = COALESCE(added_by, VALUES(added_by)), added_at = VALUES(added_at)'
-                );
-                $stmt->execute([$phone, $pending['name'], now_utc()]);
-            }
+        $stmt = $pdo->prepare('INSERT INTO employees (id, name, role, fingerprint_slot, fingerprint_slots, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE name = VALUES(name), role = VALUES(role), fingerprint_slot = VALUES(fingerprint_slot), fingerprint_slots = VALUES(fingerprint_slots), status = VALUES(status)');
+        $stmt->execute([$employeeId, $name, $role, $primarySlot, $slotsJson, 'active', $createdAt]);
+
+        if ($pending) {
+            $stmt = $pdo->prepare('UPDATE employee_enrollments SET status = ?, completed_at = ? WHERE enrollment_id = ?');
+            $stmt->execute(['completed', now_utc(), $pending['enrollment_id']]);
         } else {
-            $stmt = $pdo->prepare('INSERT INTO employees (id, name, role, status, created_at) VALUES (?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE name = VALUES(name), role = VALUES(role), status = VALUES(status)');
-            $stmt->execute([$pending['employee_id'], $pending['name'], $pending['role'], 'active', $pending['created_at']]);
+            $stmt = $pdo->prepare('INSERT INTO employee_enrollments (enrollment_id, employee_id, name, phone, role, status, created_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), phone = VALUES(phone), role = VALUES(role), status = VALUES(status), completed_at = VALUES(completed_at)');
+            $now = now_utc();
+            $stmt->execute([bin2hex(random_bytes(16)), $employeeId, $name, $phone, $role, 'completed', $createdAt, $now]);
         }
 
-        $stmt = $pdo->prepare('UPDATE employee_enrollments SET status = ?, completed_at = ? WHERE enrollment_id = ?');
-        $stmt->execute(['completed', now_utc(), $pending['enrollment_id']]);
         $pdo->commit();
+        return true;
     } catch (Throwable $e) {
         $pdo->rollBack();
         throw $e;

@@ -133,6 +133,7 @@ uint32_t unlockStartedAt = 0;
 uint32_t lastWifiAttempt = 0;
 uint32_t lastMqttAttempt = 0;
 uint32_t lastHeartbeat = 0;
+uint32_t lastEventPublishAttempt = 0;
 uint32_t gsmNotBeforeMs = 0;   // Power-on settle gate; no probing before this.
 
 // Simplified GSM handshake/state machine -- mirrors the independently
@@ -188,6 +189,9 @@ void resumeIdleDisplay();
 void collectIdleStatusMessages(String messages[], uint8_t &count);
 void updateIdleDisplay();
 void handleSms(const String &sender, String command);
+bool queueEvent(const String &payload, const String &eventId);
+bool queueNewEvent(const char *eventType, const String &detail, const String &employeeId = "", bool success = true);
+uint8_t findEmployeeSlots(const String &employeeId, uint16_t slots[3]);
 void maintainWifi();
 void maintainGsm();
 void maintainMqtt();
@@ -331,11 +335,15 @@ uint8_t EventQueue::findIndex(const String &eventId) const {
 }
 
 bool EventQueue::enqueue(const String &eventId, const String &payload) {
-  if (eventId.length() == 0 || payload.length() == 0 || findIndex(eventId) < MAX_EVENTS) return eventId.length() > 0;
+  if (eventId.length() == 0 || payload.length() == 0) return false;
+  if (findIndex(eventId) < MAX_EVENTS) return true;
   for (uint8_t index = 0; index < MAX_EVENTS; index++) {
     if (preferences_.getString(key(index, "_id").c_str(), "").length() == 0) {
-      preferences_.putString(key(index, "_id").c_str(), eventId);
-      preferences_.putString(key(index, "_body").c_str(), payload);
+      if (preferences_.putString(key(index, "_body").c_str(), payload) == 0) return false;
+      if (preferences_.putString(key(index, "_id").c_str(), eventId) == 0) {
+        preferences_.remove(key(index, "_body").c_str());
+        return false;
+      }
       return true;
     }
   }
@@ -394,6 +402,23 @@ void resetWifiCredentialsToDefault() {
   lastWifiAttempt = 0;
 }
 
+void clearGuestAccessPolicy() {
+  devicePreferences.remove("guest_until");
+  devicePreferences.remove("guest_start");
+  devicePreferences.remove("guest_end");
+  guestUntilMillis = 0;
+  guestUntilEpoch = 0;
+  guestStartEpoch = 0;
+  guestEndEpoch = 0;
+  guestScheduleActive = false;
+}
+
+bool saveGuestAccessPolicy(time_t untilEpoch, time_t startEpoch, time_t endEpoch) {
+  return devicePreferences.putULong64("guest_until", (uint64_t)untilEpoch) > 0
+      && devicePreferences.putULong64("guest_start", (uint64_t)startEpoch) > 0
+      && devicePreferences.putULong64("guest_end", (uint64_t)endEpoch) > 0;
+}
+
 void loadDeviceMode() {
   devicePreferences.begin("device_config", false);
   const String savedMode = devicePreferences.getString("mode", "AUTHORIZED");
@@ -409,10 +434,16 @@ void loadDeviceMode() {
     lockMode = LockMode::AUTHORIZED;
     saveDeviceMode(lockMode);
   }
+  guestUntilMillis = 0;
+  guestUntilEpoch = (time_t)devicePreferences.getULong64("guest_until", 0);
+  guestStartEpoch = (time_t)devicePreferences.getULong64("guest_start", 0);
+  guestEndEpoch = (time_t)devicePreferences.getULong64("guest_end", 0);
+  guestScheduleActive = guestStartEpoch > 0 && guestEndEpoch > guestStartEpoch;
+  if (lockMode != LockMode::GUEST) clearGuestAccessPolicy();
 }
 
-void saveDeviceMode(LockMode mode) {
-  devicePreferences.putString("mode", lockModeName(mode));
+bool saveDeviceMode(LockMode mode) {
+  return devicePreferences.putString("mode", lockModeName(mode)) > 0;
 }
 
 bool isPersistentAccessMode(LockMode mode) {
@@ -435,6 +466,27 @@ bool isAdminSlot(uint16_t slot) {
     if (devicePreferences.getUShort((String("admin_slot_") + index).c_str(), 0) == slot) return true;
   }
   return slot == adminSlot();
+}
+
+bool guestAccessActive(time_t nowEpoch) {
+  if (lockMode != LockMode::GUEST || nowEpoch < 1700000000) return false;
+  if (guestScheduleActive) return nowEpoch >= guestStartEpoch && nowEpoch < guestEndEpoch;
+  return guestUntilEpoch > 0 && nowEpoch < guestUntilEpoch;
+}
+
+bool saveAuthorizedSlotPolicy(const bool slots[128]) {
+  return devicePreferences.putBytes("allow_slots", slots, sizeof(authorizedSlots)) == sizeof(authorizedSlots);
+}
+
+bool loadAuthorizedSlotPolicy() {
+  if (devicePreferences.getBytesLength("allow_slots") == sizeof(authorizedSlots)) {
+    return devicePreferences.getBytes("allow_slots", authorizedSlots, sizeof(authorizedSlots)) == sizeof(authorizedSlots);
+  }
+  if (!devicePreferences.getBool("allowlist_set", false)) return false;
+  for (uint16_t slot = 1; slot < 128; slot++) {
+    authorizedSlots[slot] = devicePreferences.getBool((String("allow_") + slot).c_str(), false);
+  }
+  return true;
 }
 
 // Non-blocking helper: drains any bytes currently sitting in the GSM UART,
@@ -611,10 +663,14 @@ void handleSms(const String &sender, String command) {
       const bool success = enrollFingerprint(name, role, employeeId, slot);
       showLcdMomentary(success ? "ENROLLMENT OK" : "ENROLLMENT FAILED", success ? name : "CHECK SENSOR");
       const String eventId = newId("enroll");
-      queueEvent(eventPayload(eventId, success ? "enrollment_success" : "enrollment_failed",
+            const bool resultQueued = queueEvent(eventPayload(eventId, success ? "enrollment_success" : "enrollment_failed",
               success ? "Fingerprint enrolled" : "Fingerprint enrollment failed",
               employeeId, success), eventId);
-      queueSmsEvent(sender, command, success, success ? "Fingerprint enrollment accepted" : "Fingerprint enrollment failed");
+            if (success && !resultQueued) showProductionNotice("SYNC FAILED", "ENROLL SAVED LOCALLY");
+            const String resultMessage = success && !resultQueued
+          ? "Enrollment saved locally; dashboard result could not be queued"
+          : (success ? "Fingerprint enrollment accepted" : "Fingerprint enrollment failed");
+            queueSmsEvent(sender, command, success, resultMessage);
       publishStatus();
     }
   } else if (normalized.startsWith("SETWIFI ")) {
@@ -1019,28 +1075,21 @@ bool publishEventPayload(const String &eventId, const String &payload) {
   return true;
 }
 
-void queueEvent(const String &payload, const String &eventId) {
-  if (mqtt.connected()) {
-    if (publishEventPayload(eventId, payload)) {
-      return;
-    }
-    Serial.print(F("MQTT live publish failed; queueing event: "));
-    Serial.println(eventId);
-  }
-
+bool queueEvent(const String &payload, const String &eventId) {
   if (!eventQueue.enqueue(eventId, payload)) {
     showLcdMomentary("EVENT QUEUE FULL", "CHECK MQTT");
     Serial.println(F("Event queue full; event was not persisted."));
-    return;
+    return false;
   }
 
   Serial.print(F("Event queued for retry: "));
   Serial.println(eventId);
+  return true;
 }
 
-void queueNewEvent(const char *eventType, const String &detail, const String &employeeId = "", bool success = true) {
+bool queueNewEvent(const char *eventType, const String &detail, const String &employeeId = "", bool success = true) {
   const String eventId = newId("event");
-  queueEvent(eventPayload(eventId, eventType, detail, employeeId, success), eventId);
+  return queueEvent(eventPayload(eventId, eventType, detail, employeeId, success), eventId);
 }
 
 void publishStatus() {
@@ -1084,27 +1133,18 @@ void publishStatus() {
 
 void publishQueuedEvents() {
   if (!mqtt.connected()) return;
+  if (millis() - lastEventPublishAttempt < 2000) return;
 
-  while (true) {
-    String eventId;
-    String payload;
-    if (!eventQueue.peek(eventId, payload)) {
-      break;
-    }
+  String eventId;
+  String payload;
+  if (!eventQueue.peek(eventId, payload)) return;
 
-    const String topic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/events";
-    if (!mqtt.publish(topic.c_str(), payload.c_str(), false)) {
-      break;
-    }
-
-    lastHeartbeat = millis();
-    if (eventQueue.acknowledge(eventId)) {
-      Serial.print(F("MQTT queued event published and removed: "));
-      Serial.println(eventId);
-    } else {
-      Serial.print(F("MQTT queued event published but queue removal failed: "));
-      Serial.println(eventId);
-    }
+  lastEventPublishAttempt = millis();
+  if (publishEventPayload(eventId, payload)) {
+    Serial.print(F("MQTT queued event published; awaiting application ACK: "));
+    Serial.println(eventId);
+  } else {
+    Serial.println(F("MQTT queued event publish failed; event remains persisted."));
   }
 }
 
@@ -1168,6 +1208,8 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     return;
   }
   if (enrollmentInProgress && isEnrollmentCommand) {
+    const String requestedEmployeeId = document["employee_id"] | document["emp_id"] | "";
+    if (requestedEmployeeId.length() > 0 && requestedEmployeeId == enrollmentEmployeeId) return;
     acknowledgeCommand(false, "Another enrollment is already in progress");
     return;
   }
@@ -1184,67 +1226,135 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     publishStatus();
   } else if (strcmp(type, "DELETE_USER") == 0) {
     const uint16_t slot = document["fingerprint_slot"] | 0;
-    bool success = slot > 0 && fingerprintReady;
+    uint16_t slotsToDelete[3] = {};
+    uint8_t deleteCount = 0;
+    bool validRequest = slot > 0 && slot < 128 && fingerprintReady;
     JsonArray slots = document["fingerprint_slots"].as<JsonArray>();
     if (slots.isNull()) {
-      success = success && fingerprint.deleteModel(slot) == FINGERPRINT_OK;
+      slotsToDelete[deleteCount++] = slot;
     } else {
+      if (slots.size() == 0 || slots.size() > 3) validRequest = false;
       for (JsonVariant value : slots) {
         const uint16_t deleteSlot = value.as<uint16_t>();
-        if (deleteSlot > 0 && fingerprint.deleteModel(deleteSlot) != FINGERPRINT_OK) success = false;
+        if (deleteSlot == 0 || deleteSlot >= 128 || deleteCount >= 3) {
+          validRequest = false;
+          continue;
+        }
+        bool duplicate = false;
+        for (uint8_t index = 0; index < deleteCount; index++) duplicate |= slotsToDelete[index] == deleteSlot;
+        if (duplicate) validRequest = false;
+        else slotsToDelete[deleteCount++] = deleteSlot;
       }
     }
-    if (success) {
-      if (slots.isNull()) {
-        fingerprintNames.remove(String(slot).c_str());
-        fingerprintRoles.remove(String(slot).c_str());
-        fingerprintIds.remove(String(slot).c_str());
-        fingerprintActive.remove(String(slot).c_str());
-        authorizedSlots[slot] = false;
-      } else {
-        for (JsonVariant value : slots) {
-          const uint16_t deleteSlot = value.as<uint16_t>();
-          fingerprintNames.remove(String(deleteSlot).c_str());
-          fingerprintRoles.remove(String(deleteSlot).c_str());
-          fingerprintIds.remove(String(deleteSlot).c_str());
-          fingerprintActive.remove(String(deleteSlot).c_str());
-          authorizedSlots[deleteSlot] = false;
+    bool includesPrimarySlot = false;
+    for (uint8_t index = 0; index < deleteCount; index++) includesPrimarySlot |= slotsToDelete[index] == slot;
+    validRequest = validRequest && deleteCount > 0 && includesPrimarySlot;
+
+    bool allDeleted = validRequest;
+    if (validRequest) {
+      for (uint8_t index = 0; index < deleteCount; index++) {
+        const uint16_t deleteSlot = slotsToDelete[index];
+        const String slotKey = String(deleteSlot);
+        const bool hasMetadata = fingerprintNames.isKey(slotKey.c_str())
+            || fingerprintRoles.isKey(slotKey.c_str())
+            || fingerprintIds.isKey(slotKey.c_str())
+            || fingerprintActive.isKey(slotKey.c_str());
+        if (hasMetadata && fingerprint.deleteModel(deleteSlot) != FINGERPRINT_OK) {
+          allDeleted = false;
+          continue;
         }
+        fingerprintNames.remove(slotKey.c_str());
+        fingerprintRoles.remove(slotKey.c_str());
+        fingerprintIds.remove(slotKey.c_str());
+        fingerprintActive.remove(slotKey.c_str());
+        authorizedSlots[deleteSlot] = false;
+        for (uint8_t adminIndex = 0; adminIndex < 3; adminIndex++) {
+          const String adminKey = String("admin_slot_") + adminIndex;
+          if (devicePreferences.getUShort(adminKey.c_str(), 0) == deleteSlot) devicePreferences.remove(adminKey.c_str());
+        }
+        if (devicePreferences.getUShort("admin_slot", 0) == deleteSlot) devicePreferences.putUShort("admin_slot", 0);
       }
       fingerprint.getTemplateCount();
       hasTemplates = fingerprint.templateCount > 0;
     }
-    acknowledgeCommand(success, success ? "Fingerprint deleted" : "Fingerprint deletion failed");
+    acknowledgeCommand(allDeleted, allDeleted ? "Fingerprint deleted" : "Some fingerprint slots could not be deleted; retry is safe");
     publishStatus();
   } else if (strcmp(type, "UPDATE_USER") == 0) {
     const uint16_t slot = document["fingerprint_slot"] | 0;
     const String updatedName = document["name"] | "Unknown";
     const String updatedRole = document["role"] | "AUTHORIZED";
     const String updatedId = document["employee_id"] | "";
-    bool success = slot > 0 && slot < 128;
+    const bool updatedActive = document["active"] | true;
+    uint16_t slotsToUpdate[3] = {};
+    uint8_t updateCount = 0;
+    bool success = slot > 0 && slot < 128 && updatedName.length() > 0 && updatedName.length() <= 40
+        && (updatedRole == "ADMIN" || updatedRole == "AUTHORIZED") && updatedId.length() > 0;
     JsonArray updateSlots = document["fingerprint_slots"].as<JsonArray>();
     if (updateSlots.isNull()) {
-      success = success && fingerprintNames.putString(String(slot).c_str(), updatedName.c_str()) > 0;
+      slotsToUpdate[updateCount++] = slot;
     } else {
+      if (updateSlots.size() == 0 || updateSlots.size() > 3) success = false;
       for (JsonVariant value : updateSlots) {
         const uint16_t updateSlot = value.as<uint16_t>();
-        if (updateSlot == 0 || updateSlot >= 128 || fingerprintNames.putString(String(updateSlot).c_str(), updatedName.c_str()) == 0) success = false;
+        if (updateSlot == 0 || updateSlot >= 128 || updateCount >= 3) {
+          success = false;
+          continue;
+        }
+        bool duplicate = false;
+        for (uint8_t index = 0; index < updateCount; index++) duplicate |= slotsToUpdate[index] == updateSlot;
+        if (duplicate) success = false;
+        else slotsToUpdate[updateCount++] = updateSlot;
       }
     }
+    bool includesPrimary = false;
+    for (uint8_t index = 0; index < updateCount; index++) includesPrimary |= slotsToUpdate[index] == slot;
+    success = success && updateCount > 0 && includesPrimary;
+
+    String previousNames[3];
+    String previousRoles[3];
+    String previousIds[3];
+    bool hadNames[3] = {};
+    bool hadRoles[3] = {};
+    bool hadIds[3] = {};
+    bool hadActive[3] = {};
+    bool previousActive[3] = {};
+    bool writesStarted = false;
     if (success) {
-      if (updateSlots.isNull()) {
-        fingerprintRoles.putString(String(slot).c_str(), updatedRole.c_str());
-        fingerprintIds.putString(String(slot).c_str(), updatedId.c_str());
-        fingerprintActive.putBool(String(slot).c_str(), document["active"] | true);
-        authorizedSlots[slot] = (document["active"] | true);
-      } else {
-        for (JsonVariant value : updateSlots) {
-          const uint16_t updateSlot = value.as<uint16_t>();
-          fingerprintRoles.putString(String(updateSlot).c_str(), updatedRole.c_str());
-          fingerprintIds.putString(String(updateSlot).c_str(), updatedId.c_str());
-          fingerprintActive.putBool(String(updateSlot).c_str(), document["active"] | true);
-          authorizedSlots[updateSlot] = (document["active"] | true);
+      for (uint8_t index = 0; index < updateCount; index++) {
+        const String slotKey = String(slotsToUpdate[index]);
+        hadNames[index] = fingerprintNames.isKey(slotKey.c_str());
+        hadRoles[index] = fingerprintRoles.isKey(slotKey.c_str());
+        hadIds[index] = fingerprintIds.isKey(slotKey.c_str());
+        hadActive[index] = fingerprintActive.isKey(slotKey.c_str());
+        previousNames[index] = fingerprintNames.getString(slotKey.c_str(), "");
+        previousRoles[index] = fingerprintRoles.getString(slotKey.c_str(), "");
+        previousIds[index] = fingerprintIds.getString(slotKey.c_str(), "");
+        previousActive[index] = fingerprintActive.getBool(slotKey.c_str(), false);
+      }
+      for (uint8_t index = 0; index < updateCount; index++) {
+        const String slotKey = String(slotsToUpdate[index]);
+        writesStarted = true;
+        if (fingerprintNames.putString(slotKey.c_str(), updatedName.c_str()) == 0
+            || fingerprintRoles.putString(slotKey.c_str(), updatedRole.c_str()) == 0
+            || fingerprintIds.putString(slotKey.c_str(), updatedId.c_str()) == 0
+            || fingerprintActive.putBool(slotKey.c_str(), updatedActive) == 0) {
+          success = false;
+          break;
         }
+      }
+    }
+    if (!success && writesStarted) {
+      auto restoreString = [](Preferences &preferences, const String &key, bool existed, const String &value) {
+        if (existed) preferences.putString(key.c_str(), value.c_str());
+        else preferences.remove(key.c_str());
+      };
+      for (uint8_t index = 0; index < updateCount; index++) {
+        const String slotKey = String(slotsToUpdate[index]);
+        restoreString(fingerprintNames, slotKey, hadNames[index], previousNames[index]);
+        restoreString(fingerprintRoles, slotKey, hadRoles[index], previousRoles[index]);
+        restoreString(fingerprintIds, slotKey, hadIds[index], previousIds[index]);
+        if (hadActive[index]) fingerprintActive.putBool(slotKey.c_str(), previousActive[index]);
+        else fingerprintActive.remove(slotKey.c_str());
       }
     }
     acknowledgeCommand(success, success ? "User updated" : "User update failed");
@@ -1252,57 +1362,140 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   } else if (strcmp(type, "ACCESS_POLICY") == 0) {
     String mode = document["mode"] | "AUTHORIZED";
     LockMode requestedMode;
-    const bool validMode = parseLockMode(mode, requestedMode);
-    if (validMode && isPersistentAccessMode(requestedMode)) {
-      for (uint16_t slot = 0; slot < 128; slot++) authorizedSlots[slot] = false;
-      if (!document["allowed_slots"].isNull()) {
-        for (JsonVariant value : document["allowed_slots"].as<JsonArray>()) {
-          const uint16_t slot = value.as<uint16_t>();
-          if (slot > 0 && slot < 128) authorizedSlots[slot] = true;
+    if (!parseLockMode(mode, requestedMode) || !isPersistentAccessMode(requestedMode)) {
+      acknowledgeCommand(false, "Invalid or non-persistent mode");
+      return;
+    }
+
+    time_t requestedUntilEpoch = 0;
+    time_t requestedStartEpoch = 0;
+    time_t requestedEndEpoch = 0;
+    bool requestedScheduleActive = false;
+    bool policyValid = true;
+    if (requestedMode == LockMode::GUEST) {
+      const uint32_t minutes = document["minutes"] | 0;
+      JsonArray schedule = document["schedule"].as<JsonArray>();
+      const bool hasDuration = minutes > 0;
+      const bool hasSchedule = !schedule.isNull();
+      if (hasDuration == hasSchedule || (hasSchedule && schedule.size() != 1) || minutes > 525600) policyValid = false;
+      if (policyValid && hasDuration) {
+        requestedUntilEpoch = document["guest_until_epoch"] | 0;
+        const time_t nowEpoch = time(nullptr);
+        if (requestedUntilEpoch == 0) {
+          if (nowEpoch < 1700000000) policyValid = false;
+          else requestedUntilEpoch = nowEpoch + (time_t)minutes * 60;
         }
+        if (requestedUntilEpoch < 1700000000 || (nowEpoch >= 1700000000 && requestedUntilEpoch <= nowEpoch)) policyValid = false;
+      } else if (policyValid && hasSchedule) {
+        requestedStartEpoch = document["schedule_start_epoch"] | 0;
+        requestedEndEpoch = document["schedule_end_epoch"] | 0;
+        if (requestedStartEpoch == 0 || requestedEndEpoch == 0) {
+          requestedStartEpoch = parseIso8601Utc(schedule[0]["start"] | "");
+          requestedEndEpoch = parseIso8601Utc(schedule[0]["end"] | "");
+        }
+        const time_t nowEpoch = time(nullptr);
+        requestedScheduleActive = requestedStartEpoch >= 1700000000 && requestedEndEpoch > requestedStartEpoch
+            && (nowEpoch < 1700000000 || requestedEndEpoch > nowEpoch);
+        policyValid = requestedScheduleActive;
       }
-      lockMode = requestedMode;
-      saveDeviceMode(lockMode);
-      guestUntilMillis = 0;
-      guestUntilEpoch = 0;
-      guestScheduleActive = false;
-      guestStartEpoch = 0;
-      guestEndEpoch = 0;
+    }
+    bool requestedSlots[128] = {};
+    JsonArray allowedSlots = document["allowed_slots"].as<JsonArray>();
+    if (requestedMode == LockMode::AUTHORIZED && allowedSlots.isNull()) policyValid = false;
+    if (requestedMode == LockMode::AUTHORIZED && !allowedSlots.isNull()) {
+      for (JsonVariant value : allowedSlots) {
+        const uint16_t slot = value.as<uint16_t>();
+        if (slot == 0 || slot >= 128) {
+          policyValid = false;
+          break;
+        }
+        requestedSlots[slot] = true;
+      }
+    }
+    if (!policyValid) {
+      acknowledgeCommand(false, "Invalid guest policy or authorized slot list");
+      return;
+    }
+
+    bool previousAuthorizedSlots[128] = {};
+    for (uint16_t slot = 0; slot < 128; slot++) previousAuthorizedSlots[slot] = authorizedSlots[slot];
+    const bool hadSavedAllowlist = devicePreferences.getBytesLength("allow_slots") == sizeof(authorizedSlots)
+        || devicePreferences.getBool("allowlist_set", false);
+    if (requestedMode == LockMode::AUTHORIZED && !saveAuthorizedSlotPolicy(requestedSlots)) {
+      acknowledgeCommand(false, "Authorized slot list could not be persisted");
+      return;
+    }
+    auto rollbackAllowlist = [&]() {
+      if (requestedMode != LockMode::AUTHORIZED) return;
+      if (hadSavedAllowlist) saveAuthorizedSlotPolicy(previousAuthorizedSlots);
+      else devicePreferences.remove("allow_slots");
+    };
+
+    const time_t previousUntilEpoch = guestUntilEpoch;
+    const time_t previousStartEpoch = guestStartEpoch;
+    const time_t previousEndEpoch = guestEndEpoch;
+    const LockMode previousMode = lockMode;
+    if (requestedMode == LockMode::GUEST
+        && !saveGuestAccessPolicy(requestedUntilEpoch, requestedStartEpoch, requestedEndEpoch)) {
+      rollbackAllowlist();
+      if (previousMode == LockMode::GUEST) saveGuestAccessPolicy(previousUntilEpoch, previousStartEpoch, previousEndEpoch);
+      else clearGuestAccessPolicy();
+      acknowledgeCommand(false, "Guest policy could not be persisted");
+      return;
+    }
+    if (!saveDeviceMode(requestedMode)) {
+      rollbackAllowlist();
       if (requestedMode == LockMode::GUEST) {
-        const uint32_t minutes = document["minutes"] | 0;
-        if (minutes > 0) {
-          guestUntilMillis = millis() + (uint32_t)minutes * 60000UL;
-          guestUntilEpoch = time(nullptr) + (time_t)minutes * 60;
-        }
-        JsonArray schedule = document["schedule"].as<JsonArray>();
-        if (!schedule.isNull() && schedule.size() > 0) {
-          const String startIso = schedule[0]["start"] | "";
-          const String endIso = schedule[0]["end"] | "";
-          if (startIso.length() > 0 && endIso.length() > 0) {
-            const time_t startEpoch = parseIso8601Utc(startIso);
-            const time_t endEpoch = parseIso8601Utc(endIso);
-            if (startEpoch > 0) guestStartEpoch = startEpoch;
-            if (endEpoch > 0) guestEndEpoch = endEpoch;
-          }
-        }
-        if (document["schedule_start_epoch"].isNull() == false) {
-          guestStartEpoch = document["schedule_start_epoch"] | 0;
-        }
-        if (document["schedule_end_epoch"].isNull() == false) {
-          guestEndEpoch = document["schedule_end_epoch"] | 0;
-        }
-        guestScheduleActive = guestStartEpoch > 0 && guestEndEpoch > guestStartEpoch;
-        if (!guestScheduleActive || time(nullptr) >= guestStartEpoch) lockController.requestUnlock();
+        if (previousMode == LockMode::GUEST) saveGuestAccessPolicy(previousUntilEpoch, previousStartEpoch, previousEndEpoch);
+        else clearGuestAccessPolicy();
       }
-      acknowledgeCommand(true, "Access policy applied");
-      publishStatus();
-    } else acknowledgeCommand(false, "Invalid or non-persistent mode");
+      acknowledgeCommand(false, "Access mode could not be persisted");
+      return;
+    }
+
+    lockMode = requestedMode;
+    if (requestedMode == LockMode::AUTHORIZED) {
+      for (uint16_t slot = 1; slot < 128; slot++) authorizedSlots[slot] = requestedSlots[slot];
+    }
+    guestUntilMillis = 0;
+    guestUntilEpoch = requestedUntilEpoch;
+    guestStartEpoch = requestedStartEpoch;
+    guestEndEpoch = requestedEndEpoch;
+    guestScheduleActive = requestedScheduleActive;
+    if (requestedMode != LockMode::GUEST) clearGuestAccessPolicy();
+    if (requestedMode == LockMode::GUEST) {
+      if (guestAccessActive(time(nullptr))) lockController.requestUnlock();
+      else if (lockController.state() == LockState::UNLOCKED) lockController.requestLock();
+    }
+    acknowledgeCommand(true, "Access policy applied");
+    publishStatus();
   } else if (strcmp(type, "REGISTER") == 0 || strcmp(type, "ENROLL") == 0) {
-    enrollmentInProgress = true;
-    setDeviceWorkflow(DeviceWorkflow::ENROLLING, "ENROLL", "STARTING...");
     enrollmentEmployeeId = document["employee_id"] | document["emp_id"] | newId("employee");
     enrollmentName = document["name"] | "Unknown";
     enrollmentRole = document["role"] | "AUTHORIZED";
+    uint16_t existingSlots[3] = {};
+    const uint8_t existingSlotCount = findEmployeeSlots(enrollmentEmployeeId, existingSlots);
+    if (existingSlotCount > 0) {
+      bool matchesExisting = existingSlotCount == 3;
+      for (uint8_t index = 0; matchesExisting && index < 3; index++) {
+        matchesExisting = slotName(existingSlots[index]) == enrollmentName
+            && slotRole(existingSlots[index]) == enrollmentRole;
+      }
+      if (!matchesExisting) {
+        acknowledgeCommand(false, "Employee has partial or conflicting slots; reconcile before enrollment");
+        return;
+      }
+      lastEnrollmentName = enrollmentName;
+      lastEnrollmentRole = enrollmentRole;
+      lastEnrollmentSlot = existingSlots[0];
+      lastEnrollmentSlotCount = 3;
+      for (uint8_t index = 0; index < 3; index++) lastEnrollmentSlots[index] = existingSlots[index];
+      const bool resultQueued = queueNewEvent("enrollment_success", "Fingerprint already enrolled", enrollmentEmployeeId, true);
+      acknowledgeCommand(resultQueued, resultQueued ? "Enrollment already completed" : "Enrollment result could not be persisted");
+      return;
+    }
+    enrollmentInProgress = true;
+    setDeviceWorkflow(DeviceWorkflow::ENROLLING, "ENROLL", "STARTING...");
     enrollmentPhone = document["phone"] | "";
     lastEnrollmentName = enrollmentName;
     lastEnrollmentRole = enrollmentRole;
@@ -1318,9 +1511,12 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     } else {
       setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT, "ENROLLMENT FAILED", "CHECK SENSOR");
     }
-    queueNewEvent(success ? "enrollment_success" : "enrollment_failed",
+    const bool resultQueued = queueNewEvent(success ? "enrollment_success" : "enrollment_failed",
                   success ? "Fingerprint enrolled" : "Fingerprint enrollment failed", employeeId, success);
-    acknowledgeCommand(success, success ? "Enrollment complete" : "Enrollment failed");
+    if (success && !resultQueued) showProductionNotice("SYNC FAILED", "ENROLL SAVED LOCALLY");
+    acknowledgeCommand(success && resultQueued,
+      success ? (resultQueued ? "Enrollment complete" : "Enrollment saved locally; sync result was not persisted")
+          : "Enrollment failed");
     publishStatus();
     clearDeviceWorkflow();
   } else if (strcmp(type, "MODE") == 0 || strcmp(type, "SET_MODE") == 0) {
@@ -1398,6 +1594,17 @@ void maintainMqtt() {
 }
 
 String slotName(uint16_t slot) { return fingerprintNames.getString(String(slot).c_str(), ""); }
+
+uint8_t findEmployeeSlots(const String &employeeId, uint16_t slots[3]) {
+  uint8_t count = 0;
+  if (employeeId.length() == 0) return count;
+  for (uint16_t slot = 1; slot < 128; slot++) {
+    if (slotEmployeeId(slot) != employeeId) continue;
+    if (count < 3) slots[count] = slot;
+    count++;
+  }
+  return count;
+}
 
 int findFreeSlot() {
   if (!fingerprintReady) return 0;
@@ -1522,6 +1729,7 @@ bool fingerprintMatch() {
   activeEmployeeName = slotName(fingerprint.fingerID);
   if (activeEmployeeName.length() == 0) activeEmployeeName = "Unknown user";
   if (!slotIsActive(fingerprint.fingerID)) return false;
+  if (lockMode == LockMode::GUEST && !guestAccessActive(time(nullptr))) return false;
   if (lockMode == LockMode::ADMIN && !isAdminSlot(fingerprint.fingerID)) return false;
   if (lockMode == LockMode::AUTHORIZED && !authorizedSlots[fingerprint.fingerID] && fingerprint.fingerID != adminSlot()) return false;
   activeEmployeeId = slotEmployeeId(fingerprint.fingerID);
@@ -1573,23 +1781,24 @@ void monitorLock() {
     }
   }
   const time_t nowEpoch = time(nullptr);
-  const bool scheduledGuestEnded = guestScheduleActive && nowEpoch >= guestEndEpoch;
-  const bool timedGuestEnded = guestUntilMillis > 0 && millis() >= guestUntilMillis;
+  const bool clockReady = nowEpoch >= 1700000000;
+  const bool scheduledGuestEnded = guestScheduleActive && clockReady && nowEpoch >= guestEndEpoch;
+  const bool timedGuestEnded = (guestUntilEpoch > 0 && clockReady && nowEpoch >= guestUntilEpoch)
+      || (guestUntilMillis > 0 && (int32_t)(millis() - guestUntilMillis) >= 0);
   if (lockMode == LockMode::GUEST && (scheduledGuestEnded || timedGuestEnded)) {
     lockController.requestLock();
     lockMode = LockMode::AUTHORIZED;
     saveDeviceMode(lockMode);
-    guestUntilMillis = 0;
-    guestUntilEpoch = 0;
-    guestScheduleActive = false;
-    guestStartEpoch = 0;
-    guestEndEpoch = 0;
+    clearGuestAccessPolicy();
     showLcdMomentary("GUEST ENDED", "AUTHORIZED");
     queueNewEvent("dashboard_command", "Guest window ended");
   }
-  if (lockMode == LockMode::GUEST && guestScheduleActive && nowEpoch >= guestStartEpoch && nowEpoch < guestEndEpoch &&
-      lockController.state() == LockState::LOCKED) {
-    lockController.requestUnlock();
+  if (lockMode == LockMode::GUEST) {
+    if (guestAccessActive(nowEpoch) && lockController.state() == LockState::LOCKED) {
+      lockController.requestUnlock();
+    } else if (!guestAccessActive(nowEpoch) && lockController.state() == LockState::UNLOCKED) {
+      lockController.requestLock();
+    }
   }
   if (lockController.state() == LockState::UNLOCKED && lockMode == LockMode::AUTHORIZED &&
       millis() - unlockStartedAt >= DoorLockConfig::ACCESS_UNLOCK_HOLD_MS) {
@@ -1625,11 +1834,13 @@ void setup() {
   fingerprintRoles.begin("finger_roles", false);
   fingerprintIds.begin("finger_ids", false);
   fingerprintActive.begin("finger_active", false);
-  for (uint16_t slot = 1; slot < 128; slot++) {
-    authorizedSlots[slot] = fingerprintActive.getBool(String(slot).c_str(), false);
-  }
   loadWifiCredentials();
   loadDeviceMode();
+  if (!loadAuthorizedSlotPolicy()) {
+    for (uint16_t slot = 1; slot < 128; slot++) {
+      authorizedSlots[slot] = fingerprintActive.getBool(String(slot).c_str(), false);
+    }
+  }
   loadSmsPolicy();
   eventQueue.begin();
   if (DoorLockConfig::SERVO_STARTUP_TEST_ENABLED) showLcd("SERVO TEST", "CHECKING...");

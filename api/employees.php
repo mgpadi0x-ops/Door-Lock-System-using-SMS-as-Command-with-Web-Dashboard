@@ -10,7 +10,7 @@ require_once __DIR__ . '/../lib/mqtt.php';
 function employees_list(): void {
     $pdo = get_db();
     ensure_enrollment_table($pdo);
-    $employees = $pdo->query('SELECT id, name, role, status, created_at FROM employees ORDER BY name')->fetchAll();
+    $employees = $pdo->query('SELECT id, name, role, fingerprint_slot, fingerprint_slots, status, created_at FROM employees ORDER BY name')->fetchAll();
     json_response($employees);
 }
 
