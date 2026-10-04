@@ -44,20 +44,31 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
 
     $guestUntil = null;
     if ($mode === 'GUEST') {
-        $hasDuration = is_numeric($minutes) && (float) $minutes > 0;
-        $hasSchedule = is_array($schedule) && count($schedule) > 0;
-        if (!$hasDuration && !$hasSchedule) {
-            json_response(['error' => 'GUEST requires a positive minutes value or at least one schedule window'], 400);
+        $hasDuration = is_numeric($minutes) && is_finite((float) $minutes)
+            && (float) $minutes > 0 && (float) $minutes <= 525600;
+        $hasSchedule = is_array($schedule) && count($schedule) === 1;
+        if ($minutes !== null && $minutes !== '' && !$hasDuration) {
+            json_response(['error' => 'minutes must be greater than zero and no more than one year'], 400);
         }
-        if ($schedule !== null && (!is_array($schedule) || count($schedule) > 32)) {
-            json_response(['error' => 'schedule must be an array with at most 32 windows'], 400);
+        if (!$hasDuration && !$hasSchedule) {
+            json_response(['error' => 'GUEST requires a duration of at most one year or exactly one schedule window'], 400);
+        }
+        if ($hasDuration && $schedule !== null) {
+            json_response(['error' => 'Choose either a guest duration or one schedule window, not both'], 400);
+        }
+        if ($schedule !== null && (!$hasSchedule || count($schedule) !== 1)) {
+            json_response(['error' => 'schedule must contain exactly one window'], 400);
         }
         if (is_array($schedule)) {
+            $now = time();
             foreach ($schedule as $window) {
+                $startValue = is_array($window) ? ($window['start'] ?? null) : null;
+                $endValue = is_array($window) ? ($window['end'] ?? null) : null;
+                $start = is_string($startValue) ? strtotime($startValue) : false;
+                $end = is_string($endValue) ? strtotime($endValue) : false;
                 if (!is_array($window) || empty($window['start']) || empty($window['end'])
-                    || strtotime((string)$window['start']) === false || strtotime((string)$window['end']) === false
-                    || strtotime((string)$window['start']) >= strtotime((string)$window['end'])) {
-                    json_response(['error' => 'each guest schedule window needs valid start and end timestamps'], 400);
+                    || $start === false || $end === false || $start >= $end || $end <= $now) {
+                    json_response(['error' => 'the guest window must have valid timestamps and end in the future'], 400);
                 }
             }
         }
@@ -66,9 +77,9 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
         }
     }
 
-    $deviceRow = $pdo->prepare('SELECT connectivity FROM device_status WHERE device_id = ?');
+    $deviceRow = $pdo->prepare('SELECT * FROM device_status WHERE device_id = ?');
     $deviceRow->execute([$deviceId]);
-    $deviceStatus = $deviceRow->fetch();
+    $deviceStatus = device_with_computed_connectivity($deviceRow->fetch() ?: null);
     if (!$deviceStatus || ($deviceStatus['connectivity'] ?? 'offline') !== 'online') {
         prune_expired_device_commands($pdo);
         json_response(['error' => 'Device is offline or not responding'], 503);
@@ -82,8 +93,9 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
         'issued_by' => $authAdmin['username'],
     ];
     if ($mode === 'GUEST') {
-        if (is_numeric($minutes) && (float) $minutes > 0) {
+        if ($hasDuration) {
             $command['minutes'] = (float) $minutes;
+            $command['guest_until_epoch'] = time() + (int) round((float) $minutes * 60);
         }
         $command['schedule'] = $schedule;
         if ($hasSchedule) {
@@ -96,14 +108,16 @@ function devices_set_mode(string $deviceId, array $authAdmin): void {
         $command['allowed_slots'] = array_values(array_filter(array_map('intval', $selected), fn($slot) => $slot > 0 && $slot < 128));
     }
 
-    if (!mqtt_publish_command($deviceId, $command)) {
-        json_response(['command_id' => $commandId, 'status' => 'failed', 'error' => 'Command could not be published'], 503);
-    }
-
     $stmt = $pdo->prepare('INSERT INTO device_commands
         (command_id,device_id,command_code,payload,requested_by,requested_at)
         VALUES (?,?,?,?,?,?)');
     $stmt->execute([$commandId, $deviceId, 'SET_MODE', json_encode($command), $authAdmin['username'], now_utc()]);
+
+    if (!mqtt_publish_command($deviceId, $command)) {
+        $failed = $pdo->prepare("UPDATE device_commands SET status='failed', acknowledged_at=?, failure_reason='Command could not be published' WHERE command_id=? AND status='pending'");
+        $failed->execute([now_utc(), $commandId]);
+        json_response(['command_id' => $commandId, 'status' => 'failed', 'error' => 'Command could not be published'], 503);
+    }
 
     json_response(['command_id' => $commandId, 'status' => 'pending', 'mode' => $mode, 'guest_until' => $guestUntil], 202);
 }

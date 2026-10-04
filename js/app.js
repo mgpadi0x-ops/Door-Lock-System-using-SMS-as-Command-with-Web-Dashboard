@@ -5,7 +5,7 @@
 // controller — if something's wrong with, say, the SMS log table, you
 // only need to look at loadSmsLog()/renderSmsLog().
 
-let overviewPollTimer = null;
+let viewPollTimer = null;
 let activeDeviceId = null;
 
 // ============================================================
@@ -110,7 +110,7 @@ function wireLoginForms() {
   document.getElementById('cancelLogoutBtn').addEventListener('click', hideLogoutConfirmation);
   document.getElementById('confirmLogoutBtn').addEventListener('click', () => {
     Auth.clearToken();
-    clearInterval(overviewPollTimer);
+    clearInterval(viewPollTimer);
     window.location.reload();
   });
 }
@@ -135,14 +135,21 @@ function switchView(name) {
     section.classList.toggle('hidden', section.id !== `view-${name}`);
   });
 
-  clearInterval(overviewPollTimer);
+  clearInterval(viewPollTimer);
 
   // Load fresh data every time a view is opened.
-  if (name === 'overview') { loadOverview(); overviewPollTimer = setInterval(loadOverview, 10000); }
-  if (name === 'users') loadEmployees();
-  if (name === 'mode') loadSingleDevice();
-  if (name === 'sms') loadSmsLog();
-  if (name === 'access') loadAccessLog();
+  const refreshers = {
+    overview: loadOverview,
+    users: loadEmployees,
+    mode: loadSingleDevice,
+    sms: loadSmsLog,
+    access: loadAccessLog,
+  };
+  const refresh = refreshers[name];
+  if (refresh) {
+    refresh();
+    viewPollTimer = setInterval(refresh, 5000);
+  }
   if (name === 'admins') loadAdmins();
 }
 

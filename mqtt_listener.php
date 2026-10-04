@@ -23,6 +23,7 @@
 // Scheduler with "restart on failure".
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/enrollment.php';
 
 if (!function_exists('env')) {
     function env(string $key, $default = null) {
@@ -35,6 +36,16 @@ if (!function_exists('now_utc')) {
     function now_utc(): string {
         return gmdate('Y-m-d H:i:s');
     }
+}
+
+function worker_log(string $level, string $event, array $context = []): void {
+    $entry = [
+        'timestamp' => gmdate('c'),
+        'level' => $level,
+        'service' => 'mqtt-worker',
+        'event' => $event,
+    ] + $context;
+    fwrite(STDOUT, json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR) . PHP_EOL);
 }
 
 if (!function_exists('get_db')) {
@@ -83,23 +94,53 @@ if (!function_exists('reset_db_connection')) {
 }
 
 if (!function_exists('refresh_db_if_needed')) {
-    function refresh_db_if_needed(PDO &$pdo): void {
-        try {
-            if ($pdo instanceof PDO) {
+    function refresh_db_if_needed(?PDO &$pdo): bool {
+        static $nextCheckAt = 0.0;
+        static $nextRetryAt = 0.0;
+        static $retryDelay = 5;
+        static $hasConnectedBefore = false;
+        $now = microtime(true);
+
+        if ($pdo instanceof PDO && $now < $nextCheckAt) return true;
+        if ($pdo instanceof PDO) {
+            try {
                 $pdo->query('SELECT 1');
-                return;
+                $nextCheckAt = $now + 15;
+                return true;
+            } catch (\Throwable $e) {
+                worker_log('warning', 'database_connection_lost', ['error' => $e->getMessage()]);
+                reset_db_connection();
+                $pdo = null;
             }
-        } catch (\Throwable $e) {
-            // fall through to reconnect
         }
 
-        $pdo = get_db();
+        if ($now < $nextRetryAt) return false;
+        try {
+            reset_db_connection();
+            $pdo = get_db();
+            $nextCheckAt = microtime(true) + 15;
+            $nextRetryAt = 0.0;
+            $retryDelay = 5;
+            worker_log('info', $hasConnectedBefore ? 'database_reconnected' : 'database_connected');
+            $hasConnectedBefore = true;
+            return true;
+        } catch (\Throwable $e) {
+            reset_db_connection();
+            $pdo = null;
+            $nextRetryAt = $now + $retryDelay;
+            worker_log('error', 'database_connect_failed', [
+                'retry_in_seconds' => $retryDelay,
+                'error' => $e->getMessage(),
+            ]);
+            $retryDelay = min($retryDelay * 2, 60);
+            return false;
+        }
     }
 }
 
 $autoload = __DIR__ . '/vendor/autoload.php';
 if (!is_file($autoload)) {
-    fwrite(STDERR, "vendor/autoload.php not found. Run \"composer require php-mqtt/client\" in this folder first.\n");
+    worker_log('critical', 'mqtt_dependency_missing');
     exit(1);
 }
 require $autoload;
@@ -126,13 +167,15 @@ if ($host === '') {
 }
 
 if ($host === '') {
-    fwrite(STDERR, "[mqtt] Missing MQTT_HOST or MQTT_BROKER_URL in Railway env. Refusing to connect to localhost. Set the real broker hostname and port in the service environment.\n");
+    worker_log('critical', 'mqtt_host_missing');
     exit(1);
 }
 
 $useTls = filter_var(env('MQTT_USE_TLS', 'true'), FILTER_VALIDATE_BOOLEAN);
 $settings = (new ConnectionSettings())
     ->setUseTls($useTls)
+    ->setConnectTimeout(10)
+    ->setSocketTimeout(10)
     ->setKeepAliveInterval(60);
 
 if ($useTls) {
@@ -164,22 +207,45 @@ function is_list_array(array $arr): bool {
     return array_keys($arr) === range(0, count($arr) - 1);
 }
 
-function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
+function worker_log_device_connectivity(PDO $pdo, string $deviceId): void {
+    static $lastReportedOnline = null;
+
+    $stmt = $pdo->prepare('SELECT connectivity, last_seen FROM device_status WHERE device_id = ?');
+    $stmt->execute([$deviceId]);
+    $status = $stmt->fetch();
+    if (!$status) return;
+
+    $lastSeen = !empty($status['last_seen']) ? strtotime($status['last_seen'] . ' UTC') : false;
+    $online = ($status['connectivity'] ?? '') === 'online'
+        && $lastSeen !== false
+        && time() - $lastSeen <= 180;
+    if ($lastReportedOnline === $online) return;
+
+    worker_log('info', $online ? 'device_online' : 'device_offline', [
+        'device_id' => $deviceId,
+        'last_seen' => $status['last_seen'],
+        'reason' => $online ? 'fresh_status' : 'status_stale_or_offline',
+    ]);
+    $lastReportedOnline = $online;
+}
+
+function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload, bool $retained): void {
     $now = now_utc();
-    $connectivity = (($payload['connectivity'] ?? 'online') === 'offline') ? 'offline' : 'online';
-    if ($connectivity === 'offline') {
+    $reportedConnectivity = (($payload['connectivity'] ?? 'online') === 'offline') ? 'offline' : 'online';
+    if (!$retained && $reportedConnectivity === 'offline') {
         prune_expired_device_commands($pdo, $deviceId);
     }
+    $connectivity = $retained ? 'offline' : $reportedConnectivity;
     $sql = "INSERT INTO device_status (device_id, lock_state, battery, mode, guest_until, guest_schedule, connectivity, last_seen, last_synced, queue_depth)
-                            VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, :guest_schedule, :connectivity, :now1, :now2, :queue_depth)
+                            VALUES (:device_id, :lock_state, :battery, :mode, :guest_until, :guest_schedule, :connectivity, :last_seen, :now2, :queue_depth)
             ON DUPLICATE KEY UPDATE
                             lock_state = VALUES(lock_state),
               battery = VALUES(battery),
               mode = VALUES(mode),
               guest_until = VALUES(guest_until),
               guest_schedule = VALUES(guest_schedule),
-              connectivity = VALUES(connectivity),
-              last_seen = VALUES(last_seen),
+              connectivity = IF(VALUES(last_seen) IS NULL, connectivity, VALUES(connectivity)),
+              last_seen = COALESCE(VALUES(last_seen), last_seen),
               last_synced = VALUES(last_synced),
               queue_depth = VALUES(queue_depth)";
     $stmt = $pdo->prepare($sql);
@@ -191,7 +257,7 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload): void {
         'guest_until' => $payload['guest_until'] ?? null,
         'guest_schedule' => isset($payload['schedule']) ? json_encode($payload['schedule']) : null,
         'connectivity' => $connectivity,
-        'now1' => $now,
+        'last_seen' => $retained ? null : $now,
         'now2' => $now,
         'queue_depth' => $payload['queue_depth'] ?? 0,
     ]);
@@ -360,9 +426,8 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
 
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
-        $name = trim((string) ($payload['name'] ?? ''));
-        if ($employeeId && $name !== '') {
-            complete_enrollment($pdo, $employeeId);
+        if (!$employeeId || !complete_enrollment($pdo, (string) $employeeId, $payload)) {
+            throw new RuntimeException('Enrollment event was invalid or could not be committed');
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
@@ -418,44 +483,66 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
     $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
 }
 
-$pdo = get_db();
+$pdo = null;
 $clientId = env('MQTT_CLIENT_ID', 'door-lock-backend');
 $reconnectDelay = max(1, (int) env('MQTT_RECONNECT_DELAY', 5));
+$currentReconnectDelay = $reconnectDelay;
+$mqttReconnectAttempt = 0;
+$lastStatusLogAt = 0;
+
+worker_log('info', 'worker_started', ['device_id' => $deviceId]);
 
 while (true) {
+    refresh_db_if_needed($pdo);
     $mqtt = new MqttClient($host, $port, $clientId);
 
     try {
-        echo "[mqtt] Connecting to {$host}:{$port} (tls=" . ($useTls ? 'true' : 'false') . ") ...\n";
+        $mqttReconnectAttempt++;
+        worker_log('info', 'mqtt_connecting', [
+            'attempt' => $mqttReconnectAttempt,
+            'retry_in_seconds' => $currentReconnectDelay,
+            'tls' => $useTls,
+        ]);
         $mqtt->connect($settings, true);
-        echo "[mqtt] Connected. Listening on {$prefix}/{$deviceId}/status and {$prefix}/{$deviceId}/events ...\n";
+        worker_log('info', 'mqtt_connected', ['device_id' => $deviceId]);
+        $mqttReconnectAttempt = 0;
+        $currentReconnectDelay = $reconnectDelay;
 
-        $mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message) use (&$pdo, $deviceId) {
-            refresh_db_if_needed($pdo);
+        $mqtt->subscribe("{$prefix}/{$deviceId}/status", function (string $topic, string $message, bool $retained = false) use (&$pdo, $deviceId, &$lastStatusLogAt) {
             $payload = json_decode($message, true);
             if (!is_array($payload)) {
-                fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
+                worker_log('warning', 'invalid_status_payload', ['topic' => $topic]);
+                return;
+            }
+            if (!refresh_db_if_needed($pdo)) {
                 return;
             }
             try {
-                mqtt_upsert_status($pdo, $deviceId, $payload);
-            } catch (\Throwable $e) {
-                $errorMsg = $e->getMessage();
-                if (strpos($errorMsg, '2006') !== false || strpos($errorMsg, 'gone away') !== false || strpos($errorMsg, 'MySQL server has gone away') !== false) {
-                    reset_db_connection();
-                    $pdo = get_db();
-                    fwrite(STDERR, "[mqtt] Database connection lost on {$topic}, reconnected and will continue\n");
-                } else {
-                    fwrite(STDERR, "[mqtt] Failed to store status from {$topic}: {$errorMsg}\n");
+                mqtt_upsert_status($pdo, $deviceId, $payload, $retained);
+                if ($retained || time() - $lastStatusLogAt >= 60) {
+                    worker_log('info', 'device_status_stored', [
+                        'device_id' => $deviceId,
+                        'retained' => $retained,
+                        'lock_state' => $payload['lock_state'] ?? 'UNKNOWN',
+                        'reported_connectivity' => $payload['connectivity'] ?? 'unknown',
+                        'queue_depth' => $payload['queue_depth'] ?? null,
+                    ]);
+                    $lastStatusLogAt = time();
                 }
+            } catch (\Throwable $e) {
+                reset_db_connection();
+                $pdo = null;
+                worker_log('error', 'status_store_failed', ['device_id' => $deviceId, 'error' => $e->getMessage()]);
             }
         }, 1);
 
         $mqtt->subscribe("{$prefix}/{$deviceId}/events", function (string $topic, string $message) use (&$pdo, $mqtt, $prefix, $deviceId) {
-            refresh_db_if_needed($pdo);
             $payload = json_decode($message, true);
             if (!is_array($payload)) {
-                fwrite(STDERR, "[mqtt] Ignored non-JSON message on {$topic}\n");
+                worker_log('warning', 'invalid_event_payload', ['topic' => $topic]);
+                return;
+            }
+            if (!refresh_db_if_needed($pdo)) {
                 return;
             }
             // A device may publish a single event object or a batch array.
@@ -466,33 +553,48 @@ while (true) {
                 }
                 try {
                     mqtt_handle_event($pdo, $mqtt, $prefix, $deviceId, $evt);
+                    worker_log('info', 'device_event_processed', [
+                        'device_id' => $deviceId,
+                        'event_type' => $evt['event_type'] ?? 'unknown',
+                        'event_id' => $evt['event_id'] ?? null,
+                        'command_id' => $evt['command_id'] ?? null,
+                    ]);
                 } catch (\Throwable $e) {
-                    $errorMsg = $e->getMessage();
-                    if (strpos($errorMsg, '2006') !== false || strpos($errorMsg, 'gone away') !== false || strpos($errorMsg, 'MySQL server has gone away') !== false) {
-                        reset_db_connection();
-                        $pdo = get_db();
-                        fwrite(STDERR, "[mqtt] Database connection lost on {$topic}, reconnected and will continue\n");
-                    } else {
-                        fwrite(STDERR, "[mqtt] Failed to store event from {$topic}: {$errorMsg}\n");
-                    }
+                    reset_db_connection();
+                    $pdo = null;
+                    worker_log('error', 'device_event_processing_failed', [
+                        'device_id' => $deviceId,
+                        'event_type' => $evt['event_type'] ?? 'unknown',
+                        'event_id' => $evt['event_id'] ?? null,
+                        'error' => $e->getMessage(),
+                    ]);
                 }
             }
         }, 1);
 
+        $mqtt->registerLoopEventHandler(function (float $elapsedTime) use (&$pdo, $deviceId) {
+            if (refresh_db_if_needed($pdo) && $pdo instanceof PDO) {
+                worker_log_device_connectivity($pdo, $deviceId);
+            }
+        });
+
         $mqtt->loop(true);
         $mqtt->disconnect();
-        echo "[mqtt] Disconnected cleanly. Reconnecting in {$reconnectDelay}s ...\n";
+        worker_log('warning', 'mqtt_disconnected', ['retry_in_seconds' => $currentReconnectDelay]);
     } catch (\Throwable $e) {
-        fwrite(STDERR, "[mqtt] Connection lost: {$e->getMessage()}\n");
+        worker_log('error', 'mqtt_connection_error', [
+            'error' => $e->getMessage(),
+            'retry_in_seconds' => $currentReconnectDelay,
+        ]);
         if ($mqtt->isConnected()) {
             try {
                 $mqtt->disconnect();
             } catch (\Throwable $disconnectError) {
-                fwrite(STDERR, "[mqtt] Failed to close the MQTT connection: {$disconnectError->getMessage()}\n");
+                worker_log('warning', 'mqtt_disconnect_cleanup_failed', ['error' => $disconnectError->getMessage()]);
             }
         }
-        fwrite(STDERR, "[mqtt] Retrying in {$reconnectDelay}s ...\n");
     }
 
-    sleep($reconnectDelay);
+    sleep($currentReconnectDelay);
+    $currentReconnectDelay = min($currentReconnectDelay * 2, 60);
 }
