@@ -129,8 +129,8 @@ function employees_update(string $id): void {
     if (empty($existing['fingerprint_slot'])) {
         json_response(['error' => 'User has no synchronized fingerprint slot'], 409);
     }
-    $fingerprintSlots = json_decode($existing['fingerprint_slots'] ?? '[]', true);
-    if (!is_array($fingerprintSlots) || count($fingerprintSlots) === 0) {
+    $fingerprintSlots = normalize_int_array($existing['fingerprint_slots'] ?? []);
+    if (count($fingerprintSlots) === 0 && !empty($existing['fingerprint_slot'])) {
         $fingerprintSlots = [(int)$existing['fingerprint_slot']];
     }
     $commandId = bin2hex(random_bytes(16));
@@ -174,8 +174,8 @@ function employees_delete(string $id, array $authAdmin): void {
     if (!$employee['fingerprint_slot']) {
         json_response(['error' => 'User has no synchronized fingerprint slot'], 409);
     }
-    $fingerprintSlots = json_decode($employee['fingerprint_slots'] ?? '[]', true);
-    if (!is_array($fingerprintSlots) || count($fingerprintSlots) === 0) {
+    $fingerprintSlots = normalize_int_array($employee['fingerprint_slots'] ?? []);
+    if (count($fingerprintSlots) === 0 && !empty($employee['fingerprint_slot'])) {
         $fingerprintSlots = [(int)$employee['fingerprint_slot']];
     }
     $commandId = bin2hex(random_bytes(16));

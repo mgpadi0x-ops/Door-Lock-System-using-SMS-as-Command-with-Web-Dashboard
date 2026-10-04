@@ -1,6 +1,31 @@
 <?php
 // Enrollment state shared by the dashboard API and MQTT listener.
 
+function normalize_int_array($value): array {
+    if (is_string($value) && $value !== '') {
+        $decoded = json_decode($value, true);
+        if (is_array($decoded)) {
+            $value = $decoded;
+        } else {
+            $value = [];
+        }
+    }
+    if (!is_array($value)) {
+        $value = [];
+    }
+    $normalized = [];
+    foreach ($value as $slot) {
+        if (!is_int($slot) && !is_float($slot) && !is_numeric($slot)) {
+            continue;
+        }
+        $slotValue = (int) $slot;
+        if ($slotValue > 0 && $slotValue < 128 && !in_array($slotValue, $normalized, true)) {
+            $normalized[] = $slotValue;
+        }
+    }
+    return $normalized;
+}
+
 function ensure_enrollment_table(PDO $pdo): void {
     $pdo->exec(
         "CREATE TABLE IF NOT EXISTS employee_enrollments (
@@ -53,9 +78,8 @@ function complete_enrollment(PDO $pdo, string $employeeId, array $result = []): 
     if ($name === '' || strlen($name) > 40 || !in_array($role, ['ADMIN', 'AUTHORIZED'], true)) return false;
 
     $primarySlot = (int) ($result['fingerprint_slot'] ?? 0);
-    $slots = $result['fingerprint_slots'] ?? [];
-    if (!is_array($slots) || count($slots) > 3) return false;
-    $slots = array_values(array_unique(array_map('intval', $slots)));
+    $slots = normalize_int_array($result['fingerprint_slots'] ?? []);
+    if (count($slots) > 3) return false;
     if ($slots === [] && $primarySlot > 0) $slots = [$primarySlot];
     foreach ($slots as $slot) {
         if ($slot < 1 || $slot >= 128) return false;
