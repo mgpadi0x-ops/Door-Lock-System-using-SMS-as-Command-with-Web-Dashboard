@@ -1570,11 +1570,22 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       acknowledgeCommand(resultQueued, resultQueued ? "Enrollment already completed" : "Enrollment result could not be persisted");
       return;
     }
+    lastEnrollmentName = enrollmentName;
+    lastEnrollmentRole = enrollmentRole;
+    lastEnrollmentSlot = 0;
+    lastEnrollmentSlotCount = 0;
+    if (!ensureFingerprintReady()) {
+      const bool resultQueued = queueNewEvent(
+        "enrollment_failed", "Fingerprint sensor not ready or not responding", enrollmentEmployeeId, false);
+      acknowledgeCommand(false, resultQueued
+        ? "Fingerprint sensor not ready"
+        : "Fingerprint sensor not ready; failure event could not be queued");
+      publishStatus();
+      return;
+    }
     enrollmentInProgress = true;
     setDeviceWorkflow(DeviceWorkflow::ENROLLING, "ENROLL", "STARTING...");
     enrollmentPhone = document["phone"] | "";
-    lastEnrollmentName = enrollmentName;
-    lastEnrollmentRole = enrollmentRole;
     lastEnrollmentPhone = enrollmentPhone;
     const String name = enrollmentName;
     const String role = enrollmentRole;
@@ -1938,7 +1949,12 @@ void setup() {
     Serial.print(F("Fingerprint ready; templates: "));
     Serial.println(fingerprint.templateCount);
   } else {
-    Serial.println(F("Fingerprint not detected. Check DY50 power, TX/RX crossover, GPIO 26/27, and 57600 baud."));
+    Serial.print(F("Fingerprint not detected. Check DY50 power and UART RX/TX pins "));
+    Serial.print(DoorLockConfig::FINGERPRINT_RX_PIN);
+    Serial.print('/');
+    Serial.print(DoorLockConfig::FINGERPRINT_TX_PIN);
+    Serial.print(F(" (crossed), baud "));
+    Serial.println(DoorLockConfig::FINGERPRINT_BAUD);
   }
   fingerprintNames.begin("finger_names", false);
   fingerprintRoles.begin("finger_roles", false);

@@ -443,7 +443,7 @@ async function sendModeCommand(mode, extra = {}) {
   function pollCommandConfirmation(deviceId, commandId, feedback, mode) {
     let tries = 0;
     const timer = setInterval(async () => {
-      if (++tries > 20) {
+      if (++tries > 30) {
         clearInterval(timer);
         commandButtons.forEach((button) => { button.disabled = false; });
         feedback.className = 'feedback helptext error-text';

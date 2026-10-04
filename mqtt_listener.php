@@ -251,7 +251,7 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload, bool $re
     $stmt = $pdo->prepare($sql);
     $stmt->execute([
         'device_id' => $deviceId,
-        'lock_state' => in_array(($payload['lock_state'] ?? ''), ['LOCKED','UNLOCKED','UNKNOWN'], true) ? $payload['lock_state'] : 'UNKNOWN',
+        'lock_state' => in_array(($payload['lock_state'] ?? ''), ['LOCKED','UNLOCKED','LOCK_REQUESTED','UNLOCK_REQUESTED','FAULT','UNKNOWN'], true) ? $payload['lock_state'] : 'UNKNOWN',
         'battery' => $payload['battery'] ?? null,
         'mode' => in_array(($payload['mode'] ?? ''), ['LOCK','UNLOCK','ADMIN','AUTHORIZED','GUEST'], true) ? $payload['mode'] : 'LOCK',
         'guest_until' => $payload['guest_until'] ?? null,
@@ -399,7 +399,7 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
           WHERE command_id=? AND device_id=? AND status='pending'");
         $stmt->execute([$status, now_utc(), $payload['reason'] ?? null, $commandId, $deviceId]);
         if ($status === 'confirmed') {
-            $command = $pdo->prepare('SELECT command_code, payload FROM device_commands WHERE command_id=? AND device_id=?');
+            $command = $pdo->prepare('SELECT command_code, payload, requested_by FROM device_commands WHERE command_id=? AND device_id=?');
             $command->execute([$commandId, $deviceId]);
             $commandRow = $command->fetch();
             if ($commandRow && $commandRow['command_code'] === 'DELETE_USER') {
@@ -419,6 +419,29 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                     ]);
                 }
             }
+        } else {
+            $command = $pdo->prepare('SELECT command_code, payload, requested_by FROM device_commands WHERE command_id=? AND device_id=?');
+            $command->execute([$commandId, $deviceId]);
+            $commandRow = $command->fetch();
+        }
+        if ($commandRow && $commandRow['command_code'] === 'SET_MODE') {
+            $commandPayload = json_decode($commandRow['payload'], true);
+            $detail = $status === 'confirmed' ? 'Device acknowledged mode command' : 'Device rejected mode command';
+            if (!empty($payload['reason'])) {
+                $detail .= ': ' . $payload['reason'];
+            }
+            $log = $pdo->prepare(
+                "INSERT IGNORE INTO access_log (event_id, event_type, mode, detail, device_id, synced_at, source, actor_type, actor_id)
+                 VALUES (?, 'dashboard_command', ?, ?, ?, ?, 'dashboard', 'admin', ?)"
+            );
+            $log->execute([
+                $eventId,
+                is_array($commandPayload) ? ($commandPayload['mode'] ?? null) : null,
+                $detail,
+                $deviceId,
+                now_utc(),
+                $commandRow['requested_by'] ?? null,
+            ]);
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
