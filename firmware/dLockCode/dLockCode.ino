@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include <LiquidCrystal_I2C.h>
 #include <Preferences.h>
+#define MQTT_MAX_PACKET_SIZE 2048
 #include <PubSubClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -1104,8 +1105,30 @@ String eventPayload(const String &eventId, const char *eventType, const String &
 
 bool publishEventPayload(const String &eventId, const String &payload) {
   if (!mqtt.connected()) return false;
+
+  // MQTT connection and publish success are different states. A live socket can
+  // still fail to send a JSON payload if it exceeds the PubSubClient packet size
+  // limit. The default library limit is 256 bytes, which is too small for some
+  // device event payloads; we increase it above and explicitly guard against
+  // oversized payloads so the queue can fail loudly instead of looking like a
+  // silent broker disconnect.
+  if (payload.length() > MQTT_MAX_PACKET_SIZE - 64) {
+    Serial.print(F("MQTT payload too large for queue: "));
+    Serial.print(payload.length());
+    Serial.print(F(" bytes, limit="));
+    Serial.print(MQTT_MAX_PACKET_SIZE - 64);
+    Serial.print(F(" bytes for event "));
+    Serial.println(eventId);
+    return false;
+  }
+
   const String topic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/events";
   if (!mqtt.publish(topic.c_str(), payload.c_str(), false)) {
+    Serial.print(F("MQTT publish failed for event "));
+    Serial.print(eventId);
+    Serial.print(F(" (payload bytes="));
+    Serial.print(payload.length());
+    Serial.println(F(")"));
     return false;
   }
   Serial.print(F("MQTT event published live: "));
