@@ -341,6 +341,32 @@ function mqtt_insert_sms_event(PDO $pdo, array $row): void {
     $stmt->execute($row);
 }
 
+function mqtt_publish_sms_policy(PDO $pdo, MqttClient $mqtt, string $prefix, string $deviceId): void {
+    $phones = $pdo->query('SELECT phone FROM admins ORDER BY phone')->fetchAll(PDO::FETCH_COLUMN);
+    $mqtt->publish(
+        "{$prefix}/{$deviceId}/commands",
+        json_encode(['type' => 'SMS_POLICY', 'phones' => $phones], JSON_THROW_ON_ERROR),
+        1,
+        true
+    );
+}
+
+function mqtt_handle_sms_command_event(PDO $pdo, string $deviceId, array $payload): void {
+    mqtt_insert_sms_event($pdo, [
+        'event_id' => $payload['event_id'] ?? null,
+        'from_phone' => $payload['from_phone'] ?? null,
+        'command_raw' => $payload['command_raw'] ?? '',
+        'accepted' => !empty($payload['accepted']) ? 1 : 0,
+        'reason' => $payload['reason'] ?? null,
+        'device_id' => $deviceId,
+        'device_timestamp' => $payload['device_timestamp'] ?? null,
+        'source' => 'device',
+        'actor_type' => 'sms',
+        'actor_id' => $payload['from_phone'] ?? null,
+        'actor_phone' => $payload['from_phone'] ?? null,
+    ]);
+}
+
 function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void {
     $sql = "UPDATE device_commands
              SET status = 'timed_out',
@@ -357,12 +383,166 @@ function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void
     $stmt->execute($params);
 }
 
+function mqtt_handle_admin_enrollment_request(PDO $pdo, MqttClient $mqtt, string $prefix, string $deviceId, array $payload): void {
+    prune_expired_admin_fingerprint_enrollments($pdo);
+    $requestId = (string) ($payload['request_id'] ?? $payload['event_id'] ?? '');
+    $senderPhone = trim((string) ($payload['sender_phone'] ?? ''));
+    $requestedName = trim((string) ($payload['requested_name'] ?? ''));
+    $accepted = false;
+    $reason = 'NO ADMIN ADDED/EXIST: no dashboard admin matches this phone and name';
+    $employeeId = '';
+    $canonicalName = '';
+
+    if ($requestId === '') {
+        throw new RuntimeException('Admin enrollment request is missing request_id');
+    }
+
+    $stmt = $pdo->prepare('SELECT status, reason, employee_id, admin_name, admin_phone FROM admin_enrollment_requests WHERE request_id=?');
+    $stmt->execute([$requestId]);
+    $existingRequest = $stmt->fetch();
+    if ($existingRequest) {
+        $employeeId = (string) ($existingRequest['employee_id'] ?? '');
+        $canonicalName = (string) $existingRequest['admin_name'];
+        $normalizeName = static function (string $value): string {
+            $value = trim($value);
+            return function_exists('mb_strtolower') ? mb_strtolower($value, 'UTF-8') : strtolower($value);
+        };
+        if ($normalizeName($canonicalName) !== $normalizeName($requestedName)) {
+            $reason = 'NO ADMIN ADDED/EXIST: request identity does not match';
+            $employeeId = '';
+            $canonicalName = '';
+        } elseif ($existingRequest['status'] === 'approved') {
+            $stmt = $pdo->prepare('SELECT name, fingerprint_status, fingerprint_employee_id FROM admins WHERE fingerprint_employee_id=?');
+            $stmt->execute([$employeeId]);
+            $admin = $stmt->fetch();
+            $accepted = $admin && $admin['fingerprint_status'] === 'pending'
+                && $admin['fingerprint_employee_id'] === $employeeId
+                && $normalizeName((string) $admin['name']) === $normalizeName($canonicalName);
+            $reason = $accepted ? 'Admin verified; fingerprint enrollment authorized'
+                : 'NO ADMIN ADDED/EXIST: admin enrollment authorization is no longer valid';
+        } else {
+            $reason = (string) ($existingRequest['reason'] ?? 'Admin fingerprint enrollment request is no longer active');
+            if ($existingRequest['status'] === 'completed') $reason = 'Admin fingerprint is already enrolled';
+            $employeeId = '';
+        }
+    } else {
+        $pdo->beginTransaction();
+        try {
+            if ($requestedName === '' || strlen($requestedName) > 40) {
+                $reason = 'NO ADMIN ADDED/EXIST: invalid admin name';
+            } else {
+                $stmt = $pdo->prepare('SELECT phone, name, fingerprint_status, fingerprint_employee_id FROM admins
+                    WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 2 FOR UPDATE');
+                $stmt->execute([$requestedName]);
+                $matchingAdmins = $stmt->fetchAll();
+                $normalizeName = static function (string $value): string {
+                    $value = trim($value);
+                    return function_exists('mb_strtolower') ? mb_strtolower($value, 'UTF-8') : strtolower($value);
+                };
+                if (count($matchingAdmins) === 0) {
+                    $reason = 'NO ADMIN ADDED/EXIST: name must match a dashboard admin';
+                } elseif (count($matchingAdmins) > 1) {
+                    $reason = 'NO ADMIN ADDED/EXIST: admin name is ambiguous; make dashboard names unique';
+                } elseif ($matchingAdmins[0]['fingerprint_status'] === 'enrolled') {
+                    $reason = 'Admin fingerprint is already enrolled';
+                } else {
+                    $admin = $matchingAdmins[0];
+                    $accepted = true;
+                    $canonicalName = (string) $admin['name'];
+                    $employeeId = (string) ($admin['fingerprint_employee_id'] ?? '');
+                    if ($employeeId === '') $employeeId = 'admin-fingerprint-' . bin2hex(random_bytes(8));
+                    $reason = 'Admin verified; fingerprint enrollment authorized';
+                    $stmt = $pdo->prepare('UPDATE admins SET fingerprint_status=?, fingerprint_employee_id=? WHERE phone=?');
+                    $stmt->execute(['pending', $employeeId, $senderPhone]);
+                }
+            }
+
+            $stmt = $pdo->prepare('INSERT INTO admin_enrollment_requests
+                (request_id,device_id,admin_phone,admin_name,command_raw,employee_id,status,reason,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)');
+            $now = now_utc();
+            $stmt->execute([
+                $requestId,
+                $deviceId,
+                $senderPhone,
+                $canonicalName !== '' ? $canonicalName : $requestedName,
+                (string) ($payload['command_raw'] ?? ''),
+                $accepted ? $employeeId : null,
+                $accepted ? 'approved' : 'rejected',
+                $reason,
+                $now,
+                $now,
+            ]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    $response = [
+        'type' => 'ADMIN_ENROLLMENT_AUTH',
+        'request_id' => $requestId,
+        'accepted' => $accepted,
+        'reason' => $reason,
+        'employee_id' => $employeeId,
+        'name' => $canonicalName,
+        'role' => 'ADMIN',
+    ];
+    $topic = "{$prefix}/{$deviceId}/commands";
+    $mqtt->publish($topic, json_encode($response, JSON_THROW_ON_ERROR), 1, false);
+    $eventId = (string) ($payload['event_id'] ?? $requestId);
+    $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+}
+
+function complete_admin_fingerprint_enrollment(PDO $pdo, string $deviceId, array $payload): bool {
+    $employeeId = trim((string) ($payload['employee_id'] ?? $payload['emp_id'] ?? ''));
+    $name = trim((string) ($payload['name'] ?? ''));
+    $slot = filter_var($payload['fingerprint_slot'] ?? null, FILTER_VALIDATE_INT);
+    $slots = $payload['fingerprint_slots'] ?? [];
+    if (!is_array($slots) || count($slots) !== 3 || $slot === false || $slot < 1 || $slot >= 128
+        || $employeeId === '' || $name === '') return false;
+    $slots = array_values(array_unique(array_map('intval', $slots)));
+    if (count($slots) !== 3 || !in_array($slot, $slots, true)) return false;
+    foreach ($slots as $fingerprintSlot) {
+        if ($fingerprintSlot < 1 || $fingerprintSlot >= 128) return false;
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $stmt = $pdo->prepare('SELECT phone, name, fingerprint_status, fingerprint_employee_id FROM admins WHERE fingerprint_employee_id=? FOR UPDATE');
+        $stmt->execute([$employeeId]);
+        $admin = $stmt->fetch();
+        if (!$admin || !in_array($admin['fingerprint_status'], ['pending', 'failed'], true)
+            || strcasecmp(trim((string) $admin['name']), $name) !== 0) {
+            $pdo->rollBack();
+            return false;
+        }
+
+        $stmt = $pdo->prepare('UPDATE admins SET fingerprint_status=?, fingerprint_slots=?, fingerprint_enrolled_at=? WHERE phone=?');
+        $stmt->execute(['enrolled', json_encode($slots, JSON_THROW_ON_ERROR), now_utc(), $admin['phone']]);
+        $stmt = $pdo->prepare("UPDATE admin_enrollment_requests SET status='completed', updated_at=?
+            WHERE device_id=? AND employee_id=? AND status IN ('approved','failed')");
+        $stmt->execute([now_utc(), $deviceId, $employeeId]);
+        $pdo->commit();
+        return true;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+}
+
 function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $deviceId, array $payload): void {
     prune_expired_device_commands($pdo);
     $eventId = $payload['event_id'] ?? null;
     $eventType = $payload['event_type'] ?? null;
     if (!$eventId || !$eventType) {
         fwrite(STDERR, "[mqtt] Dropped malformed event (missing event_id/event_type) from {$deviceId}\n");
+        return;
+    }
+
+    if ($eventType === 'admin_enrollment_request') {
+        mqtt_handle_admin_enrollment_request($pdo, $mqtt, $prefix, $deviceId, $payload);
         return;
     }
 
@@ -393,7 +573,14 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
     }
 
     if ($eventType === 'fingerprint_restore_request') {
-        $stmt = $pdo->prepare('SELECT * FROM fingerprint_templates WHERE device_id = ? ORDER BY fingerprint_slot');
+        $stmt = $pdo->prepare('SELECT ft.*, e.name AS current_employee_name,
+            e.role AS current_employee_role, e.status AS current_employee_status,
+            a.name AS current_admin_name
+            FROM fingerprint_templates ft
+            LEFT JOIN employees e ON e.id = ft.employee_id
+            LEFT JOIN admins a ON a.fingerprint_employee_id = ft.employee_id AND a.fingerprint_status = \'enrolled\'
+            WHERE ft.device_id = ? AND (e.id IS NOT NULL OR a.phone IS NOT NULL)
+            ORDER BY ft.fingerprint_slot');
         $stmt->execute([$deviceId]);
         $topic = "{$prefix}/{$deviceId}/commands";
         $templateCount = 0;
@@ -403,9 +590,9 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                 'type' => 'RESTORE_TEMPLATE',
                 'transfer_id' => (string) $eventId,
                 'employee_id' => $row['employee_id'],
-                'name' => $row['employee_name'],
-                'role' => $row['employee_role'],
-                'active' => (bool) $row['employee_active'],
+                'name' => $row['current_admin_name'] ?: $row['current_employee_name'],
+                'role' => $row['current_admin_name'] ? 'ADMIN' : ($row['current_employee_role'] ?: $row['employee_role']),
+                'active' => $row['current_admin_name'] !== null || $row['current_employee_status'] === 'active',
                 'fingerprint_slot' => (int) $row['fingerprint_slot'],
                 'template_format' => (int) $row['template_format'],
                 'template_sha256' => $row['template_sha256'],
@@ -453,6 +640,42 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                     $pdo->prepare('DELETE FROM employees WHERE id=?')->execute([$deletePayload['employee_id']]);
                     $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
                         ->execute([$deviceId, $deletePayload['employee_id']]);
+                }
+            }
+            if ($commandRow && $commandRow['command_code'] === 'DELETE_ADMIN_FINGERPRINT') {
+                $deletePayload = json_decode($commandRow['payload'], true);
+                $employeeId = (string) ($deletePayload['employee_id'] ?? '');
+                if ($employeeId !== '') {
+                    $pdo->beginTransaction();
+                    try {
+                        $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
+                            ->execute([$deviceId, $employeeId]);
+                        $pdo->prepare('DELETE FROM admins WHERE fingerprint_employee_id=?')
+                            ->execute([$employeeId]);
+                        $pdo->commit();
+                    } catch (Throwable $e) {
+                        if ($pdo->inTransaction()) $pdo->rollBack();
+                        throw $e;
+                    }
+                    mqtt_publish_sms_policy($pdo, $mqtt, $prefix, $deviceId);
+                }
+            }
+            if ($commandRow && $commandRow['command_code'] === 'DELETE_ADMIN_FINGERPRINT') {
+                $deletePayload = json_decode($commandRow['payload'], true);
+                $employeeId = trim((string) ($deletePayload['employee_id'] ?? ''));
+                if ($employeeId !== '') {
+                    $pdo->beginTransaction();
+                    try {
+                        $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
+                            ->execute([$deviceId, $employeeId]);
+                        $pdo->prepare('DELETE FROM admins WHERE fingerprint_employee_id=?')
+                            ->execute([$employeeId]);
+                        $pdo->commit();
+                    } catch (Throwable $e) {
+                        if ($pdo->inTransaction()) $pdo->rollBack();
+                        throw $e;
+                    }
+                    mqtt_publish_sms_policy($pdo, $mqtt, $prefix, $deviceId);
                 }
             }
             if ($commandRow && $commandRow['command_code'] === 'UPDATE_USER') {
@@ -504,7 +727,11 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
 
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
-        if (!$employeeId || !complete_enrollment($pdo, (string) $employeeId, $payload)) {
+        $isAdminEnrollment = ($payload['role'] ?? '') === 'ADMIN' && !empty($payload['phone']);
+        $completed = $employeeId && ($isAdminEnrollment
+            ? complete_admin_fingerprint_enrollment($pdo, $deviceId, $payload)
+            : complete_enrollment($pdo, (string) $employeeId, $payload));
+        if (!$completed) {
             throw new RuntimeException('Enrollment event was invalid or could not be committed');
         }
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
@@ -517,25 +744,19 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
             fail_enrollment($pdo, $employeeId);
             $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
                 ->execute([$deviceId, $employeeId]);
+            if (($payload['role'] ?? '') === 'ADMIN' && !empty($payload['phone'])) {
+                $pdo->prepare("UPDATE admins SET fingerprint_status='failed' WHERE fingerprint_employee_id=? AND fingerprint_status='pending'")
+                    ->execute([$employeeId]);
+                $pdo->prepare("UPDATE admin_enrollment_requests SET status='failed', reason=?, updated_at=? WHERE device_id=? AND employee_id=? AND status='approved'")
+                    ->execute([$payload['detail'] ?? 'Fingerprint enrollment failed', now_utc(), $deviceId, $employeeId]);
+            }
         }
             $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
 
     if ($eventType === 'sms_command') {
-        mqtt_insert_sms_event($pdo, [
-            'event_id' => $eventId,
-            'from_phone' => $payload['from_phone'] ?? null,
-            'command_raw' => $payload['command_raw'] ?? '',
-            'accepted' => !empty($payload['accepted']) ? 1 : 0,
-            'reason' => $payload['reason'] ?? null,
-            'device_id' => $deviceId,
-            'device_timestamp' => $payload['device_timestamp'] ?? null,
-            'source' => 'device',
-            'actor_type' => 'sms',
-            'actor_id' => $payload['from_phone'] ?? null,
-            'actor_phone' => $payload['from_phone'] ?? null,
-        ]);
+        mqtt_handle_sms_command_event($pdo, $deviceId, $payload);
     } else {
         $actorPhone = $payload['admin_phone'] ?? $payload['actor_phone'] ?? $payload['from_phone'] ?? $payload['phone'] ?? null;
         $employeeId = $payload['employee_id'] ?? $payload['actor_id'] ?? null;

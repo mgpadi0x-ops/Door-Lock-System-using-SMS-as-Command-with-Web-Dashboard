@@ -108,7 +108,8 @@ auto-detect their own base path from the URL.
   **Go**. This creates all application tables, including encrypted
   fingerprint-template backups — no seed data yet. For an existing database,
   apply `migrations/001_device_commands_and_modes.sql` and
-  `migrations/002_fingerprint_template_backup.sql`.
+  `migrations/002_fingerprint_template_backup.sql` and
+  `migrations/003_admin_fingerprint_enrollment.sql`.
 
 ## 5. Configure `.env`
 
@@ -264,6 +265,11 @@ SMS access is controlled by the dashboard admin phone list. When the list is
 empty, any phone can send commands. When one or more phone numbers are assigned
 in the dashboard, only those numbers can use SMS commands. The dashboard
 synchronizes this policy to the device through retained MQTT configuration.
+An admin can enroll their fingerprint by sending `ENROLL Full Name ADMIN` from
+their registered phone. The dashboard must already contain the same phone and
+name; otherwise the device rejects the request before scanning. Enrollment
+status and slots are shown in the Admins table. `ENROLL Full Name AUTHORIZED`
+remains for employees; employee records do not store phone numbers.
 
 If the database was created before `lock_state` was added, run this once:
 

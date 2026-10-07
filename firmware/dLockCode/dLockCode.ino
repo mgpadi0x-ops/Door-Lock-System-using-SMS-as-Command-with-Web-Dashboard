@@ -10,6 +10,7 @@
 #include <HardwareSerial.h>
 #include <time.h>
 #include <ESP32Servo.h>
+#include <mbedtls/md.h>
 
 #include "door_lock_config.h"
 
@@ -114,6 +115,9 @@ LockController lockController;
 EventQueue eventQueue;
 WiFiClientSecure tlsClient;
 PubSubClient mqtt(tlsClient);
+StaticJsonDocument<1536> mqttCommandDocument;
+uint8_t templateTransferBuffer[768];
+uint8_t templateCompareBuffer[768];
 
 bool fingerprintReady = false;
 bool gsmReady = false;
@@ -143,6 +147,13 @@ String enrollmentPhone;
 String lastEnrollmentName;
 String lastEnrollmentRole;
 String lastEnrollmentPhone;
+String adminEnrollmentRequestId;
+String adminEnrollmentAuthorizedName;
+String adminEnrollmentEmployeeId;
+String adminEnrollmentDecisionReason;
+bool adminEnrollmentDecisionPending = false;
+bool adminEnrollmentDecisionReady = false;
+bool adminEnrollmentDecisionAccepted = false;
 bool accessEventSent = false;
 DeviceWorkflow deviceWorkflow = DeviceWorkflow::IDLE;
 String deviceWorkflowDetail;
@@ -212,6 +223,7 @@ void maintainWifi();
 void maintainGsm();
 void maintainMqtt();
 void monitorLock();
+bool fingerprintBackupTransportSecure();
 bool queueFingerprintRestoreRequest();
 bool backupNextFingerprintTemplate();
 bool restoreFingerprintTemplate(JsonObjectConst command);
@@ -669,6 +681,69 @@ void queueSmsEvent(const String &sender, const String &command, bool accepted, c
   queueEvent(payload, eventId);
 }
 
+bool authorizeAdminSmsEnrollment(const String &sender, const String &requestedName,
+                                 const String &command, String &authorizedName,
+                                 String &employeeId, String &reason) {
+  if (!fingerprintBackupTransportSecure()) {
+    reason = "Secure MQTT is not configured";
+    return false;
+  }
+  if (WiFi.status() != WL_CONNECTED || !mqtt.connected()) {
+    reason = "Dashboard connection required to verify admin";
+    return false;
+  }
+
+  const String requestId = newId("admin-enroll");
+  StaticJsonDocument<512> document;
+  document["event_id"] = requestId;
+  document["event_type"] = "admin_enrollment_request";
+  document["request_id"] = requestId;
+  document["device_id"] = DoorLockConfig::DEVICE_ID;
+  document["sender_phone"] = sender;
+  document["requested_name"] = requestedName;
+  document["command_raw"] = command;
+  String payload;
+  serializeJson(document, payload);
+  const String topic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/events";
+
+  adminEnrollmentRequestId = requestId;
+  adminEnrollmentDecisionPending = true;
+  adminEnrollmentDecisionReady = false;
+  adminEnrollmentDecisionAccepted = false;
+  if (!mqtt.publish(topic.c_str(), payload.c_str(), false)) {
+    Serial.println(F("Admin enrollment authorization request publish failed"));
+    adminEnrollmentDecisionPending = false;
+    reason = "Could not contact dashboard to verify admin";
+    return false;
+  }
+  Serial.print(F("Admin enrollment authorization requested: "));
+  Serial.println(requestId);
+
+  const uint32_t startedAt = millis();
+  while (millis() - startedAt < 30000 && !adminEnrollmentDecisionReady) {
+    monitorLock();
+    maintainWifi();
+    if (!mqtt.connected() || WiFi.status() != WL_CONNECTED) break;
+    mqtt.loop();
+    delay(10);
+  }
+
+  const bool accepted = adminEnrollmentDecisionReady && adminEnrollmentDecisionAccepted;
+  if (accepted) {
+    authorizedName = adminEnrollmentAuthorizedName;
+    employeeId = adminEnrollmentEmployeeId;
+    reason = adminEnrollmentDecisionReason;
+  } else if (adminEnrollmentDecisionReady) {
+    reason = adminEnrollmentDecisionReason;
+  } else {
+    reason = "Timed out waiting for dashboard admin verification";
+  }
+  adminEnrollmentDecisionPending = false;
+  adminEnrollmentDecisionReady = false;
+  adminEnrollmentRequestId = "";
+  return accepted;
+}
+
 
 /// -------------COMMANDS---------------------//////
 String eventPayload(const String &eventId, const char *eventType, const String &detail,
@@ -705,9 +780,32 @@ void handleSms(const String &sender, String command) {
         queueSmsEvent(sender, command, false, "Event queue full; enrollment not started");
         return;
       }
+      String employeeId = newId("employee");
+      if (role == "ADMIN") {
+        String authorizedName;
+        String authorizedEmployeeId;
+        String authorizationReason;
+        if (!authorizeAdminSmsEnrollment(sender, name, command, authorizedName, authorizedEmployeeId, authorizationReason)) {
+          Serial.print(F("Admin fingerprint enrollment denied: "));
+          Serial.println(authorizationReason);
+          if (authorizationReason.startsWith("NO ADMIN ADDED/EXIST")) {
+            showProductionNotice("NO ADMIN/EXIST", "CHECK DASHBOARD");
+          } else if (authorizationReason == "Admin fingerprint is already enrolled") {
+            showProductionNotice("ADMIN ENROLLED", "ALREADY REGISTERED");
+          } else {
+            showProductionNotice("ADMIN VERIFY ERR", "CHECK MQTT/WIFI");
+          }
+          queueSmsEvent(sender, command, false, authorizationReason);
+          return;
+        }
+        name = authorizedName;
+        employeeId = authorizedEmployeeId;
+      }
+      lastEnrollmentName = name;
+      lastEnrollmentRole = role;
+      lastEnrollmentPhone = role == "ADMIN" ? sender : "";
       if (!ensureFingerprintReady()) {
         showProductionNotice("ENROLLMENT FAILED", "SENSOR NOT READY");
-        const String employeeId = newId("employee");
         const String eventId = newId("enroll");
         queueEvent(eventPayload(eventId, "enrollment_failed",
           "Fingerprint sensor not ready or not responding", employeeId, false), eventId, true, true);
@@ -716,7 +814,6 @@ void handleSms(const String &sender, String command) {
         return;
       }
       uint16_t slot = 0;
-      const String employeeId = newId("employee");
       const bool success = enrollFingerprint(name, role, employeeId, slot);
       showLcdMomentary(success ? "ENROLLMENT OK" : "ENROLLMENT FAILED", success ? name : "CHECK SENSOR");
       const String eventId = newId("enroll");
@@ -1257,11 +1354,29 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     return;
   }
 
-  StaticJsonDocument<1536> document;
+  mqttCommandDocument.clear();
+  StaticJsonDocument<1536> &document = mqttCommandDocument;
   if (deserializeJson(document, body) != DeserializationError::Ok) return;
   const char *type = document["type"] | "";
   const String commandId = document["command_id"] | "";
   Serial.print(F("MQTT command received: type=")); Serial.println(type);
+  if (strcmp(type, "ADMIN_ENROLLMENT_AUTH") == 0) {
+    const String requestId = document["request_id"] | "";
+    if (adminEnrollmentDecisionPending && requestId == adminEnrollmentRequestId) {
+      adminEnrollmentDecisionAccepted = document["accepted"] | false;
+      adminEnrollmentDecisionReason = document["reason"] | "Admin verification failed";
+      adminEnrollmentAuthorizedName = document["name"] | "";
+      adminEnrollmentEmployeeId = document["employee_id"] | "";
+      adminEnrollmentDecisionReady = true;
+      Serial.print(F("Admin enrollment authorization result: "));
+      Serial.println(adminEnrollmentDecisionAccepted ? F("approved") : F("rejected"));
+      if (!adminEnrollmentDecisionAccepted) Serial.println(adminEnrollmentDecisionReason);
+    } else {
+      Serial.print(F("Ignored stale admin authorization response: "));
+      Serial.println(requestId);
+    }
+    return;
+  }
   const bool isEnrollmentCommand = strcmp(type, "REGISTER") == 0 || strcmp(type, "ENROLL") == 0;
   auto acknowledgeCommand = [&](bool success, const String &reason) {
     if (commandId.length() == 0) return;
@@ -1963,13 +2078,13 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
     return false;
   }
   if (!mqtt.connected()) { Serial.println(F("FP backup failed: MQTT is disconnected")); return false; }
-  uint8_t templateBytes[768];
   size_t templateLength = 0;
-  if (!readFingerprintTemplate(slot, templateBytes, sizeof(templateBytes), templateLength)) {
+  if (!readFingerprintTemplate(slot, templateTransferBuffer, sizeof(templateTransferBuffer), templateLength)) {
     Serial.print(F("FP backup failed: sensor template read failed, slot=")); Serial.println(slot);
     return false;
   }
-  StaticJsonDocument<1536> document;
+  mqttCommandDocument.clear();
+  StaticJsonDocument<1536> &document = mqttCommandDocument;
   const String eventId = newId("template");
   document["event_id"] = eventId;
   document["event_type"] = "fingerprint_template_backup";
@@ -1980,7 +2095,7 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
   document["role"] = role;
   document["active"] = active;
   document["template_format"] = 1;
-  document["template_data"] = encodeBase64(templateBytes, templateLength);
+  document["template_data"] = encodeBase64(templateTransferBuffer, templateLength);
   String payload;
   const size_t payloadLength = measureJson(document);
   if (payloadLength > MQTT_MAX_PACKET_SIZE - 64) {
@@ -2106,15 +2221,31 @@ bool queueFingerprintRestoreResult(const String &transferId, const String &emplo
   return queued;
 }
 
+bool matchesTemplateSha256(const uint8_t *templateBytes, size_t templateLength, const String &expectedHash) {
+  if (expectedHash.length() != 64) return false;
+  const mbedtls_md_info_t *digestInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  uint8_t digest[32];
+  if (digestInfo == nullptr || mbedtls_md(digestInfo, templateBytes, templateLength, digest) != 0) return false;
+
+  static const char hexDigits[] = "0123456789abcdef";
+  char actualHash[65];
+  for (size_t index = 0; index < sizeof(digest); index++) {
+    actualHash[index * 2] = hexDigits[digest[index] >> 4];
+    actualHash[index * 2 + 1] = hexDigits[digest[index] & 0x0F];
+  }
+  actualHash[64] = '\0';
+  return expectedHash.equalsIgnoreCase(actualHash);
+}
+
 bool restoreFingerprintTemplate(JsonObjectConst command) {
   const uint16_t slot = command["fingerprint_slot"] | 0;
   const String employeeId = command["employee_id"] | "";
   const String name = command["name"] | "";
   const String role = command["role"] | "";
   const String encoded = command["template_data"] | "";
+  const String expectedHash = command["template_sha256"] | "";
   const bool active = command["active"] | false;
   const uint8_t format = command["template_format"] | 0;
-  uint8_t templateBytes[768];
   size_t templateLength = 0;
   Serial.print(F("FP restore: processing slot=")); Serial.print(slot);
   Serial.print(F(" format=")); Serial.print(format);
@@ -2125,8 +2256,12 @@ bool restoreFingerprintTemplate(JsonObjectConst command) {
     Serial.println(F("FP restore failed: invalid slot, identity metadata, role, or template format"));
     return false;
   }
-  if (!decodeBase64(encoded, templateBytes, sizeof(templateBytes), templateLength)) {
+  if (!decodeBase64(encoded, templateTransferBuffer, sizeof(templateTransferBuffer), templateLength)) {
     Serial.println(F("FP restore failed: invalid base64 or template size"));
+    return false;
+  }
+  if (!matchesTemplateSha256(templateTransferBuffer, templateLength, expectedHash)) {
+    Serial.println(F("FP restore failed: template SHA-256 mismatch"));
     return false;
   }
   Serial.print(F("FP restore: decoded template bytes=")); Serial.println(templateLength);
@@ -2134,13 +2269,13 @@ bool restoreFingerprintTemplate(JsonObjectConst command) {
   bool matchesExisting = false;
   const uint8_t existingStatus = fingerprint.loadModel(slot);
   if (existingStatus == FINGERPRINT_OK) {
-    uint8_t existingBytes[768];
     size_t existingLength = 0;
-    if (!readFingerprintTemplate(slot, existingBytes, sizeof(existingBytes), existingLength)) {
+    if (!readFingerprintTemplate(slot, templateCompareBuffer, sizeof(templateCompareBuffer), existingLength)) {
       Serial.println(F("FP restore failed: could not compare existing sensor slot"));
       return false;
     }
-    matchesExisting = existingLength == templateLength && memcmp(existingBytes, templateBytes, templateLength) == 0;
+    matchesExisting = existingLength == templateLength
+        && memcmp(templateCompareBuffer, templateTransferBuffer, templateLength) == 0;
     if (!matchesExisting) {
       Serial.println(F("FP restore: existing slot differs; replacing it"));
       const uint8_t deleteStatus = fingerprint.deleteModel(slot);
@@ -2153,16 +2288,16 @@ bool restoreFingerprintTemplate(JsonObjectConst command) {
     return false;
   }
   if (!matchesExisting) {
-    if (!writeFingerprintTemplate(templateBytes, templateLength)) return false;
+    if (!writeFingerprintTemplate(templateTransferBuffer, templateLength)) return false;
     const uint8_t storeStatus = fingerprint.storeModel(slot);
     if (storeStatus != FINGERPRINT_OK) { logFingerprintTransferStatus("store-restored-slot", storeStatus); return false; }
-    uint8_t verifiedBytes[768];
     size_t verifiedLength = 0;
-    if (!readFingerprintTemplate(slot, verifiedBytes, sizeof(verifiedBytes), verifiedLength)) {
+    if (!readFingerprintTemplate(slot, templateCompareBuffer, sizeof(templateCompareBuffer), verifiedLength)) {
       Serial.println(F("FP restore failed: could not read template back after store"));
       return false;
     }
-    if (verifiedLength != templateLength || memcmp(verifiedBytes, templateBytes, templateLength) != 0) {
+    if (verifiedLength != templateLength
+        || memcmp(templateCompareBuffer, templateTransferBuffer, templateLength) != 0) {
       Serial.println(F("FP restore failed: read-back bytes do not match database template"));
       return false;
     }
@@ -2254,6 +2389,16 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
   lastEnrollmentName = name;
   lastEnrollmentRole = role;
   uint16_t enrolledSlots[3] = {};
+  const bool hadAdminSlot = devicePreferences.isKey("admin_slot");
+  const uint16_t previousAdminSlot = devicePreferences.getUShort("admin_slot", 0);
+  bool hadAdminSubslot[3] = {};
+  uint16_t previousAdminSubslots[3] = {};
+  for (uint8_t index = 0; index < 3; index++) {
+    const String key = String("admin_slot_") + index;
+    hadAdminSubslot[index] = devicePreferences.isKey(key.c_str());
+    previousAdminSubslots[index] = devicePreferences.getUShort(key.c_str(), 0);
+  }
+  bool adminSlotWriteAttempted = false;
   enrollmentInProgress = true;
   auto rollbackEnrollment = [&](uint8_t count) {
     for (uint8_t cleanup = 0; cleanup < count; cleanup++) {
@@ -2267,6 +2412,15 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
       fingerprintActive.remove(slotKey.c_str());
       devicePreferences.remove((String("allow_") + cleanupSlot).c_str());
       authorizedSlots[cleanupSlot] = false;
+    }
+    if (adminSlotWriteAttempted) {
+      if (hadAdminSlot) devicePreferences.putUShort("admin_slot", previousAdminSlot);
+      else devicePreferences.remove("admin_slot");
+      for (uint8_t index = 0; index < 3; index++) {
+        const String key = String("admin_slot_") + index;
+        if (hadAdminSubslot[index]) devicePreferences.putUShort(key.c_str(), previousAdminSubslots[index]);
+        else devicePreferences.remove(key.c_str());
+      }
     }
     fingerprint.getTemplateCount();
     hasTemplates = fingerprint.templateCount > 0;
@@ -2297,6 +2451,7 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
   }
   slot = enrolledSlots[0];
   if (role == "ADMIN" && adminSlot() == 0) {
+    adminSlotWriteAttempted = true;
     bool adminSlotsSaved = setAdminSlot(enrolledSlots[0]);
     for (uint8_t index = 0; index < 3; index++) {
       adminSlotsSaved = devicePreferences.putUShort((String("admin_slot_") + index).c_str(), enrolledSlots[index]) > 0

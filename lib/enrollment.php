@@ -102,3 +102,24 @@ function fail_enrollment(PDO $pdo, string $employeeId): void {
     $stmt = $pdo->prepare("UPDATE employee_enrollments SET status = 'failed' WHERE employee_id = ? AND status = 'pending'");
     $stmt->execute([$employeeId]);
 }
+
+function prune_expired_admin_fingerprint_enrollments(PDO $pdo): void {
+    $pdo->beginTransaction();
+    try {
+        $pdo->exec("UPDATE admin_enrollment_requests
+            SET status='failed', reason='Admin fingerprint enrollment timed out; retry with ENROLL Name ADMIN', updated_at=UTC_TIMESTAMP()
+            WHERE status='approved' AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)");
+                $pdo->exec("UPDATE admins
+                        SET fingerprint_status='failed'
+                        WHERE fingerprint_status='pending' AND fingerprint_employee_id IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM admin_enrollment_requests r
+                                WHERE r.employee_id=admins.fingerprint_employee_id AND r.status='approved'
+                  AND r.updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)
+              )");
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+}

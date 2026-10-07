@@ -214,11 +214,11 @@
 
       <div class="panel">
         <h2>Add an admin</h2>
-        <p class="helptext">This records the admin here. The device's own SMS allowlist is still updated separately, the way it's designed — via ENROLL <Name> ADMIN</Name> sent by an existing admin.</p>
+        <p class="helptext">To enroll an admin fingerprint, send ENROLL Full Name ADMIN from that admin's registered phone. The phone and name must match this dashboard record. Employees do not need phone numbers.</p>
         <form id="addAdminForm">
           <div class="grid-2">
             <div class="field"><label for="adminPhone">Phone</label><input id="adminPhone" placeholder="+639000000000" required /></div>
-            <div class="field"><label for="adminName">Name</label><input id="adminName" /></div>
+            <div class="field"><label for="adminName">Name</label><input id="adminName" maxlength="40" required /></div>
           </div>
           <div class="grid-2">
             <div class="field"><label for="adminUsername">USERNAME</label><input id="adminUsername" /></div>
@@ -231,7 +231,7 @@
       <div class="panel">
         <h2>All admins</h2>
         <table>
-          <thead><tr><th>Phone</th><th>Name</th><th>Username</th><th>Added by</th><th></th></tr></thead>
+          <thead><tr><th>Phone</th><th>Name</th><th>Username</th><th>Added by</th><th>Fingerprint</th><th></th></tr></thead>
           <tbody id="adminTableBody"></tbody>
         </table>
       </div>

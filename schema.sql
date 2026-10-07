@@ -72,7 +72,25 @@ CREATE TABLE IF NOT EXISTS admins (
   mfa_secret     VARCHAR(255) NULL,                   -- base32 TOTP secret, set once MFA enrollment is confirmed
   token_version  INT NOT NULL DEFAULT 0,              -- increment to revoke all existing JWTs
   added_by       VARCHAR(32) NULL,                    -- phone of the admin who added this one (null for the seed admin)
-  added_at       DATETIME NOT NULL
+  added_at       DATETIME NOT NULL,
+  fingerprint_status ENUM('not_enrolled','pending','enrolled','failed') NOT NULL DEFAULT 'not_enrolled',
+  fingerprint_employee_id VARCHAR(64) NULL,
+  fingerprint_slots JSON NULL,
+  fingerprint_enrolled_at DATETIME NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_enrollment_requests (
+  request_id     VARCHAR(128) PRIMARY KEY,
+  device_id      VARCHAR(64) NOT NULL,
+  admin_phone    VARCHAR(32) NOT NULL,
+  admin_name     VARCHAR(80) NOT NULL,
+  command_raw    VARCHAR(512) NOT NULL,
+  employee_id    VARCHAR(64) NULL,
+  status         ENUM('approved','rejected','completed','failed') NOT NULL,
+  reason         VARCHAR(255) NULL,
+  created_at     DATETIME NOT NULL,
+  updated_at     DATETIME NOT NULL,
+  INDEX idx_admin_enrollment_phone (admin_phone, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS access_log (

@@ -6,6 +6,8 @@ dashboard (`index.html` / `css/` / `js/`) is unchanged except for two
 small path fixes described below; every API route, the login flow,
 and the MQTT device integration were rewritten to match.
 
+For a practical end-user walkthrough of the dashboard, see [USER_GUIDE.md](USER_GUIDE.md).
+
 ## Managed deployment (recommended for production)
 
 XAMPP is useful for local development only. For an internet-facing
@@ -108,7 +110,9 @@ auto-detect their own base path from the URL.
   **Go**. This creates all application tables, including encrypted
   fingerprint-template backups — no seed data yet. For an existing database,
   apply `migrations/001_device_commands_and_modes.sql` and
-  `migrations/002_fingerprint_template_backup.sql`.
+  `migrations/002_fingerprint_template_backup.sql` and
+  `migrations/003_admin_fingerprint_enrollment.sql` and
+  `migrations/004_access_log_actor_fields.sql`.
 
 ## 5. Configure `.env`
 
@@ -264,6 +268,11 @@ SMS access is controlled by the dashboard admin phone list. When the list is
 empty, any phone can send commands. When one or more phone numbers are assigned
 in the dashboard, only those numbers can use SMS commands. The dashboard
 synchronizes this policy to the device through retained MQTT configuration.
+An admin can enroll their fingerprint by sending `ENROLL Full Name ADMIN` from
+their registered phone. The dashboard must already contain the same phone and
+name; otherwise the device rejects the request before scanning. Enrollment
+status and slots are shown in the Admins table. `ENROLL Full Name AUTHORIZED`
+remains for employees; employee records do not store phone numbers.
 
 If the database was created before `lock_state` was added, run this once:
 

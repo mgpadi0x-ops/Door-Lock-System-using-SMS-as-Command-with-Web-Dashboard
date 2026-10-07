@@ -578,22 +578,61 @@ function wireAdmins() {
 async function loadAdmins() {
   try {
     const admins = await apiFetch('/admins');
-    document.getElementById('adminTableBody').innerHTML = admins.map((a) => `
+    document.getElementById('adminTableBody').innerHTML = admins.map((a) => {
+      let slots = [];
+      try {
+        const parsedSlots = JSON.parse(a.fingerprint_slots || '[]');
+        if (Array.isArray(parsedSlots)) slots = parsedSlots;
+      } catch (_) { /* no saved fingerprint slots */ }
+      const enrollmentStatus = a.fingerprint_status || 'not_enrolled';
+      const fingerprintStatus = enrollmentStatus === 'enrolled' && slots.length > 0
+        ? `Enrolled · slots ${slots.join(', ')}`
+        : enrollmentStatus.replace('_', ' ');
+      return `
       <tr>
-        <td class="mono">${escapeHtml(a.phone)}</td>
+        <td><input class="admin-phone" value="${escapeHtml(a.phone)}" data-current-phone="${escapeHtml(a.phone)}" aria-label="Phone for ${escapeHtml(a.name || a.username || 'admin')}"></td>
         <td>${escapeHtml(a.name || '—')}</td>
         <td class="mono">${escapeHtml(a.username || '—')}</td>
         <td class="mono">${escapeHtml(a.added_by || 'seed')}</td>
-        <td><button class="btn danger" data-phone="${escapeHtml(a.phone)}">Remove</button></td>
+        <td>${escapeHtml(fingerprintStatus)}</td>
+        <td>
+          <button class="btn" data-action="save-phone" data-phone="${escapeHtml(a.phone)}">Save phone</button>
+          <button class="btn danger" data-action="remove" data-phone="${escapeHtml(a.phone)}">Remove</button>
+        </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
 
-    document.querySelectorAll('#adminTableBody button[data-phone]').forEach((btn) => {
+    document.querySelectorAll('#adminTableBody button[data-action="save-phone"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const row = btn.closest('tr');
+        const currentPhone = btn.dataset.phone;
+        const phone = row.querySelector('.admin-phone').value.trim();
+        try {
+          const result = await apiFetch(`/admins/${encodeURIComponent(currentPhone)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ phone }),
+          });
+          if (result.token) Auth.setToken(result.token);
+          loadAdmins();
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    });
+
+    document.querySelectorAll('#adminTableBody button[data-action="remove"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!confirm(`Remove admin ${btn.dataset.phone}?`)) return;
         try {
-          await apiFetch(`/admins/${encodeURIComponent(btn.dataset.phone)}`, { method: 'DELETE' });
-          loadAdmins();
+          const result = await apiFetch(`/admins/${encodeURIComponent(btn.dataset.phone)}`, { method: 'DELETE' });
+          if (result && result.status === 'pending' && result.command_id && result.device_id) {
+            btn.disabled = true;
+            btn.textContent = 'Removing…';
+            await waitForAdminFingerprintDeletion(result.command_id, result.device_id);
+          } else {
+            loadAdmins();
+          }
         } catch (err) {
           alert(err.message);
         }
@@ -602,6 +641,31 @@ async function loadAdmins() {
   } catch (err) {
     console.error('Admin list load failed:', err);
   }
+}
+
+async function waitForAdminFingerprintDeletion(commandId, deviceId) {
+  const deadline = Date.now() + 50000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    try {
+      const state = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
+      if (state.status === 'confirmed') {
+        loadAdmins();
+        return;
+      }
+      if (['rejected', 'failed', 'timed_out'].includes(state.status)) {
+        alert(`Admin removal failed: ${state.failure_reason || state.status}`);
+        loadAdmins();
+        return;
+      }
+    } catch (err) {
+      alert(`Admin removal status unavailable: ${err.message}`);
+      loadAdmins();
+      return;
+    }
+  }
+  alert('Admin fingerprint deletion is still pending. The admin remains listed until the device confirms removal.');
+  loadAdmins();
 }
 
 // ============================================================

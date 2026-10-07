@@ -84,6 +84,9 @@ try {
         if ($method === 'POST' && $phone === null) {
             admins_create($admin);
         }
+        if ($method === 'PATCH' && $phone !== null) {
+            admins_update_phone($phone, $admin);
+        }
         if ($method === 'DELETE' && $phone !== null) {
             admins_delete($phone, $admin);
         }
