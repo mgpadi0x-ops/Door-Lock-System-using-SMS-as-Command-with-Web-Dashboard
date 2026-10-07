@@ -1330,6 +1330,15 @@ void publishQueuedEvents() {
   if (!eventQueue.peek(eventId, payload)) return;
 
   lastEventPublishAttempt = millis();
+  StaticJsonDocument<128> eventMetadata;
+  const char *eventType = "unknown";
+  if (deserializeJson(eventMetadata, payload) == DeserializationError::Ok) {
+    eventType = eventMetadata["event_type"] | "unknown";
+  }
+  Serial.print(F("MQTT event retrying: id="));
+  Serial.print(eventId);
+  Serial.print(F(" type="));
+  Serial.println(eventType);
   if (!publishEventPayload(eventId, payload)) {
     Serial.println(F("MQTT event publish failed; event remains queued."));
   }
@@ -1349,13 +1358,13 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     }
     if (ackEventId.length() > 0) {
       const bool removed = eventQueue.acknowledge(ackEventId);
+      Serial.print(F("MQTT ACK received: id="));
+      Serial.print(ackEventId);
+      Serial.print(F(" queue_removed="));
+      Serial.println(removed ? F("yes") : F("no"));
       if (ackEventId == devicePreferences.getString("restore_event", "")) {
         devicePreferences.remove("restore_event");
           if (metadataRestorePending) templateRestoreRequested = false;
-      }
-      if (removed) {
-        Serial.print(F("MQTT ACK consumed: "));
-        Serial.println(ackEventId);
       }
     }
     publishStatus();
