@@ -35,7 +35,7 @@ constexpr uint32_t ACCESS_UNLOCK_HOLD_MS = 5000;
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 30000;
 constexpr uint32_t MQTT_RETRY_INTERVAL_MS = 10000;
 
-constexpr uint32_t MQTT_TLS_TIMEOUT_MS = 1000;
+constexpr uint32_t MQTT_TLS_TIMEOUT_MS = 10000;
 constexpr uint32_t MQTT_SOCKET_TIMEOUT_S = 5;
 
 // SERVO TEST during Start up

@@ -1894,6 +1894,13 @@ void maintainMqtt() {
     return;
   }
   templateRestoreRequested = false;
+  static bool waitingForTime = false;
+  if (time(nullptr) < 1700000000) {
+    if (!waitingForTime) Serial.println(F("MQTT: waiting for system time before TLS verification."));
+    waitingForTime = true;
+    return;
+  }
+  waitingForTime = false;
   if (millis() - lastMqttAttempt < DoorLockConfig::MQTT_RETRY_INTERVAL_MS) return;
   lastMqttAttempt = millis();
   String clientId = "doorlock";
@@ -1924,6 +1931,12 @@ void maintainMqtt() {
     Serial.print(mqtt.state());
     Serial.print(F(" client_id="));
     Serial.println(clientId);
+    char tlsError[128] = {};
+    const int tlsErrorCode = tlsClient.lastError(tlsError, sizeof(tlsError));
+    Serial.print(F("MQTT: TLS/socket error="));
+    Serial.print(tlsErrorCode);
+    Serial.print(F(" "));
+    Serial.println(tlsError);
   }
 }
 
