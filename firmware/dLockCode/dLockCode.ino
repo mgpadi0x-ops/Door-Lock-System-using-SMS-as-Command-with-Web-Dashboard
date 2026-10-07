@@ -2655,6 +2655,11 @@ void setup() {
   // MQTT_TLS_TIMEOUT_MS comment in door_lock_config.h).
   tlsClient.setConnectionTimeout(DoorLockConfig::MQTT_TLS_TIMEOUT_MS);
   tlsClient.setHandshakeTimeout(DoorLockConfig::MQTT_TLS_TIMEOUT_MS / 1000);
+  if (!mqtt.setBufferSize(MQTT_MAX_PACKET_SIZE)) {
+    Serial.println(F("MQTT: failed to allocate 2048-byte packet buffer."));
+  } else {
+    Serial.println(F("MQTT: 2048-byte packet buffer configured."));
+  }
   mqtt.setServer(DoorLockConfig::MQTT_HOST, DoorLockConfig::MQTT_PORT);
   mqtt.setSocketTimeout(DoorLockConfig::MQTT_SOCKET_TIMEOUT_S);
   mqtt.setCallback(mqttCallback);
