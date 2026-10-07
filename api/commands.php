@@ -15,7 +15,7 @@ const DEVICE_COMMAND_TIMEOUT_SECONDS = 45;
 function prune_expired_device_commands(PDO $pdo): void {
     $stmt = $pdo->prepare(
         "UPDATE device_commands
-         SET status = 'failed',
+         SET status = 'timed_out',
              acknowledged_at = NOW(),
              failure_reason = 'Device timed out waiting for confirmation'
          WHERE status = 'pending'
@@ -135,10 +135,10 @@ function devices_command_status(string $deviceId, string $commandId): void {
         $ageSeconds = strtotime('now') - strtotime((string) $row['requested_at']);
         if ($ageSeconds > DEVICE_COMMAND_TIMEOUT_SECONDS) {
             $mark = $pdo->prepare("UPDATE device_commands
-                SET status='failed', acknowledged_at=?, failure_reason='Device timed out waiting for confirmation'
+                SET status='timed_out', acknowledged_at=?, failure_reason='Device timed out waiting for confirmation'
                 WHERE device_id=? AND command_id=? AND status='pending'");
             $mark->execute([now_utc(), $deviceId, $commandId]);
-            $row['status'] = 'failed';
+            $row['status'] = 'timed_out';
             $row['failure_reason'] = 'Device timed out waiting for confirmation';
         }
     }

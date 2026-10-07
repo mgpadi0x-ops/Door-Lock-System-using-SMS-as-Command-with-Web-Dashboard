@@ -120,6 +120,17 @@ bool gsmReady = false;
 bool lcdReady = false;
 bool hasTemplates = false;
 bool enrollmentInProgress = false;
+bool templateRestoreRequested = false;
+bool templateRestoreDeferred = false;
+bool metadataRestorePending = false;
+String pendingTemplateBackupEventId;
+bool pendingTemplateBackupAcknowledged = false;
+uint16_t restoreExpectedCount = 0;
+uint16_t restoreRequiredMinCount = 0;
+uint16_t restoreCompletedCount = 0;
+uint16_t restoreFailedCount = 0;
+uint32_t lastTemplateBackupAttemptAt = 0;
+uint32_t lastTemplateRestoreAttemptAt = 0;
 uint32_t lastFingerprintProbeAt = 0;
 LockMode lockMode = LockMode::AUTHORIZED;
 String gsmLine;
@@ -201,6 +212,11 @@ void maintainWifi();
 void maintainGsm();
 void maintainMqtt();
 void monitorLock();
+bool queueFingerprintRestoreRequest();
+bool backupNextFingerprintTemplate();
+bool restoreFingerprintTemplate(JsonObjectConst command);
+bool queueFingerprintRestoreResult(const String &transferId, const String &employeeId,
+                                   uint16_t slot, bool success, const String &reason);
 
 bool isAuthorizedSmsSender(const String &sender) {
   // The dashboard defines an empty policy as unrestricted SMS access until
@@ -666,6 +682,10 @@ void handleSms(const String &sender, String command) {
   if (!isAuthorizedSmsSender(sender)) {
     Serial.println(F("SMS rejected: sender is not authorized."));
     queueSmsEvent(sender, command, false, "Sender is not assigned in dashboard");
+    return;
+  }
+  if (enrollmentInProgress) {
+    queueSmsEvent(sender, command, false, "Enrollment in progress; retry after enrollment completes");
     return;
   }
   if (normalized.startsWith("ENROLL ")) {
@@ -1218,8 +1238,16 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   const String ackPrefix = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/ack/";
   if (String(topic).startsWith(ackPrefix)) {
     const String ackEventId = String(topic).substring(ackPrefix.length());
+    if (ackEventId.length() > 0 && ackEventId == pendingTemplateBackupEventId) {
+      pendingTemplateBackupAcknowledged = true;
+      Serial.println(F("FP backup: backend database acknowledgement received"));
+    }
     if (ackEventId.length() > 0) {
       const bool removed = eventQueue.acknowledge(ackEventId);
+      if (ackEventId == devicePreferences.getString("restore_event", "")) {
+        devicePreferences.remove("restore_event");
+          if (metadataRestorePending) templateRestoreRequested = false;
+      }
       if (removed) {
         Serial.print(F("MQTT ACK consumed: "));
         Serial.println(ackEventId);
@@ -1229,10 +1257,11 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     return;
   }
 
-  StaticJsonDocument<512> document;
+  StaticJsonDocument<1536> document;
   if (deserializeJson(document, body) != DeserializationError::Ok) return;
   const char *type = document["type"] | "";
   const String commandId = document["command_id"] | "";
+  Serial.print(F("MQTT command received: type=")); Serial.println(type);
   const bool isEnrollmentCommand = strcmp(type, "REGISTER") == 0 || strcmp(type, "ENROLL") == 0;
   auto acknowledgeCommand = [&](bool success, const String &reason) {
     if (commandId.length() == 0) return;
@@ -1254,6 +1283,56 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     serializeJson(ack, payload);
     queueEvent(payload, ack["event_id"].as<String>(), true, true);
   };
+  if (strcmp(type, "RESTORE_TEMPLATE") == 0) {
+    if (enrollmentInProgress) {
+      templateRestoreDeferred = true;
+      templateRestoreRequested = false;
+      return;
+    }
+    const String transferId = document["transfer_id"] | "";
+    const String employeeId = document["employee_id"] | "";
+    const uint16_t slot = document["fingerprint_slot"] | 0;
+    Serial.print(F("FP restore command received: slot=")); Serial.print(slot);
+    Serial.print(F(" transfer=")); Serial.println(transferId);
+    const bool restored = restoreFingerprintTemplate(document.as<JsonObjectConst>());
+    if (restored) restoreCompletedCount++;
+    else restoreFailedCount++;
+    if (!queueFingerprintRestoreResult(transferId, employeeId, slot, restored,
+          restored ? "Template restored and verified" : "Template restore failed")) {
+      Serial.println(F("Could not queue fingerprint restore result."));
+    }
+    Serial.print(F("FP restore slot result: slot=")); Serial.print(slot);
+    Serial.println(restored ? F(" success") : F(" failed"));
+    return;
+  }
+  if (strcmp(type, "RESTORE_COMPLETE") == 0) {
+    if (enrollmentInProgress) {
+      templateRestoreDeferred = true;
+      templateRestoreRequested = false;
+      return;
+    }
+    restoreExpectedCount = document["template_count"] | 0;
+    Serial.print(F("FP restore manifest: expected=")); Serial.print(restoreExpectedCount);
+    Serial.print(F(" applied=")); Serial.print(restoreCompletedCount);
+    Serial.print(F(" failed=")); Serial.print(restoreFailedCount);
+    Serial.print(F(" local_minimum=")); Serial.println(restoreRequiredMinCount);
+    if (restoreCompletedCount == restoreExpectedCount && restoreFailedCount == 0
+      && restoreExpectedCount >= restoreRequiredMinCount) {
+      metadataRestorePending = false;
+      templateRestoreDeferred = false;
+      devicePreferences.remove("restore_pending");
+      showProductionNotice("USER RESTORE OK", String(restoreExpectedCount) + " TEMPLATES");
+    } else {
+      metadataRestorePending = true;
+      templateRestoreRequested = false;
+      Serial.println(F("FP restore incomplete: fingerprint access remains blocked; retry scheduled"));
+      showProductionNotice("RESTORE INCOMPLETE", "RECONNECT MQTT");
+    }
+    publishStatus();
+    restoreCompletedCount = 0;
+    restoreFailedCount = 0;
+    return;
+  }
   if (enrollmentInProgress && !isEnrollmentCommand) {
     if (commandId.length() > 0) {
       StaticJsonDocument<256> ack;
@@ -1673,16 +1752,25 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
 }
 
 void maintainMqtt() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    templateRestoreRequested = false;
+    return;
+  }
   if (strlen(DoorLockConfig::MQTT_HOST) == 0) {
     Serial.println(F("MQTT: host is empty."));
     return;
   }
   if (mqtt.connected()) {
+    if (!templateRestoreRequested && !enrollmentInProgress && fingerprintBackupTransportSecure()
+      && (metadataRestorePending || !hasTemplates || templateRestoreDeferred)) {
+      templateRestoreRequested = queueFingerprintRestoreRequest();
+    }
     mqtt.loop();
     publishQueuedEvents();
+    backupNextFingerprintTemplate();
     return;
   }
+  templateRestoreRequested = false;
   if (millis() - lastMqttAttempt < DoorLockConfig::MQTT_RETRY_INTERVAL_MS) return;
   lastMqttAttempt = millis();
   const String commandTopic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/commands";
@@ -1726,6 +1814,380 @@ int findFreeSlot() {
   return 0;
 }
 
+bool fingerprintBackupTransportSecure() {
+  return !DoorLockConfig::MQTT_TLS_INSECURE && strlen(DoorLockConfig::MQTT_CA_CERT) > 0;
+}
+
+String encodeBase64(const uint8_t *data, size_t length) {
+  static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  String encoded;
+  encoded.reserve(((length + 2) / 3) * 4);
+  for (size_t index = 0; index < length; index += 3) {
+    const uint32_t value = ((uint32_t)data[index] << 16)
+        | ((index + 1 < length ? (uint32_t)data[index + 1] : 0) << 8)
+        | (index + 2 < length ? data[index + 2] : 0);
+    encoded += alphabet[(value >> 18) & 0x3F];
+    encoded += alphabet[(value >> 12) & 0x3F];
+    encoded += index + 1 < length ? alphabet[(value >> 6) & 0x3F] : '=';
+    encoded += index + 2 < length ? alphabet[value & 0x3F] : '=';
+  }
+  return encoded;
+}
+
+int base64Value(char character) {
+  if (character >= 'A' && character <= 'Z') return character - 'A';
+  if (character >= 'a' && character <= 'z') return character - 'a' + 26;
+  if (character >= '0' && character <= '9') return character - '0' + 52;
+  if (character == '+') return 62;
+  if (character == '/') return 63;
+  return -1;
+}
+
+void logFingerprintTransferStatus(const char *stage, uint8_t status) {
+  Serial.print(F("FP transfer "));
+  Serial.print(stage);
+  Serial.print(F(" status=0x"));
+  Serial.println(status, HEX);
+}
+
+bool decodeBase64(const String &encoded, uint8_t *output, size_t capacity, size_t &outputLength) {
+  outputLength = 0;
+  if (encoded.length() == 0 || encoded.length() % 4 != 0) return false;
+  for (size_t index = 0; index < encoded.length(); index += 4) {
+    const bool lastBlock = index + 4 == encoded.length();
+    const int first = base64Value(encoded[index]);
+    const int second = base64Value(encoded[index + 1]);
+    const bool thirdPadding = encoded[index + 2] == '=';
+    const bool fourthPadding = encoded[index + 3] == '=';
+    const int third = thirdPadding ? 0 : base64Value(encoded[index + 2]);
+    const int fourth = fourthPadding ? 0 : base64Value(encoded[index + 3]);
+    if (first < 0 || second < 0 || third < 0 || fourth < 0
+        || (!lastBlock && (thirdPadding || fourthPadding)) || (thirdPadding && !fourthPadding)) return false;
+    const uint32_t value = ((uint32_t)first << 18) | ((uint32_t)second << 12)
+        | ((uint32_t)third << 6) | (uint32_t)fourth;
+    const size_t bytes = thirdPadding ? 1 : (fourthPadding ? 2 : 3);
+    if (outputLength + bytes > capacity) return false;
+    output[outputLength++] = (uint8_t)(value >> 16);
+    if (bytes > 1) output[outputLength++] = (uint8_t)(value >> 8);
+    if (bytes > 2) output[outputLength++] = (uint8_t)value;
+  }
+  return outputLength >= 32;
+}
+
+bool readFingerprintTemplate(uint16_t slot, uint8_t *output, size_t capacity, size_t &outputLength) {
+  outputLength = 0;
+  Serial.print(F("FP transfer: reading slot "));
+  Serial.println(slot);
+  uint8_t status = fingerprint.setPacketSize(FINGERPRINT_PACKET_SIZE_32);
+  if (status != FINGERPRINT_OK) { logFingerprintTransferStatus("set-packet-size", status); return false; }
+  status = fingerprint.loadModel(slot);
+  if (status != FINGERPRINT_OK) { logFingerprintTransferStatus("load-slot", status); return false; }
+  status = fingerprint.getModel();
+  if (status != FINGERPRINT_OK) { logFingerprintTransferStatus("request-upload", status); return false; }
+  const uint32_t startedAt = millis();
+  uint8_t seed = 0;
+  uint16_t packetCount = 0;
+  while (millis() - startedAt < 8000) {
+    Adafruit_Fingerprint_Packet packet(FINGERPRINT_DATAPACKET, 0, &seed);
+    status = fingerprint.getStructuredPacket(&packet, 1000);
+    if (status != FINGERPRINT_OK) { logFingerprintTransferStatus("receive-packet", status); return false; }
+    packetCount++;
+    if (packet.type != FINGERPRINT_DATAPACKET && packet.type != FINGERPRINT_ENDDATAPACKET) {
+      Serial.print(F("FP transfer: unexpected packet type=0x")); Serial.println(packet.type, HEX); return false;
+    }
+    if (packet.length < 2) { Serial.println(F("FP transfer: packet shorter than checksum")); return false; }
+    const size_t payloadLength = packet.length - 2;
+    uint16_t checksum = (packet.length >> 8) + (packet.length & 0xFF) + packet.type;
+    for (size_t index = 0; index < payloadLength; index++) checksum += packet.data[index];
+    const uint16_t receivedChecksum = ((uint16_t)packet.data[payloadLength] << 8) | packet.data[payloadLength + 1];
+    if (checksum != receivedChecksum) { Serial.print(F("FP transfer: checksum mismatch packet=")); Serial.println(packetCount); return false; }
+    if (payloadLength > capacity - outputLength) { Serial.println(F("FP transfer: template exceeds buffer")); return false; }
+    memcpy(output + outputLength, packet.data, payloadLength);
+    outputLength += payloadLength;
+    monitorLock();
+    if (packet.type == FINGERPRINT_ENDDATAPACKET) {
+      const bool validLength = outputLength >= 32;
+      Serial.print(F("FP transfer: read complete bytes=")); Serial.print(outputLength);
+      Serial.print(F(" packets=")); Serial.print(packetCount);
+      Serial.print(F(" valid=")); Serial.println(validLength ? F("yes") : F("no"));
+      return validLength;
+    }
+  }
+  Serial.println(F("FP transfer: timed out waiting for end packet"));
+  return false;
+}
+
+bool writeFingerprintTemplate(const uint8_t *data, size_t length) {
+  Serial.print(F("FP transfer: writing template bytes=")); Serial.println(length);
+  if (length < 32 || length > 768) { Serial.println(F("FP transfer: invalid template length")); return false; }
+  const uint8_t packetSizeStatus = fingerprint.setPacketSize(FINGERPRINT_PACKET_SIZE_32);
+  if (packetSizeStatus != FINGERPRINT_OK) { logFingerprintTransferStatus("set-packet-size", packetSizeStatus); return false; }
+  const uint8_t commandData[] = {0x09, 0x01};
+  Adafruit_Fingerprint_Packet command(FINGERPRINT_COMMANDPACKET, sizeof(commandData), (uint8_t *)commandData);
+  fingerprint.writeStructuredPacket(command);
+  uint8_t seed = 0;
+  Adafruit_Fingerprint_Packet response(FINGERPRINT_ACKPACKET, 0, &seed);
+  uint8_t status = fingerprint.getStructuredPacket(&response, 1500);
+  if (status != FINGERPRINT_OK) { logFingerprintTransferStatus("download-start-ack", status); return false; }
+  if (response.type != FINGERPRINT_ACKPACKET || response.data[0] != FINGERPRINT_OK) {
+    Serial.print(F("FP transfer: download start rejected, packet type=0x")); Serial.print(response.type, HEX);
+    Serial.print(F(" sensor status=0x")); Serial.println(response.data[0], HEX); return false;
+  }
+
+  size_t offset = 0;
+  while (offset < length) {
+    const size_t chunkLength = min((size_t)32, length - offset);
+    const uint8_t packetType = offset + chunkLength == length
+        ? FINGERPRINT_ENDDATAPACKET : FINGERPRINT_DATAPACKET;
+    Adafruit_Fingerprint_Packet packet(packetType, chunkLength, (uint8_t *)(data + offset));
+    fingerprint.writeStructuredPacket(packet);
+    offset += chunkLength;
+    monitorLock();
+  }
+  status = fingerprint.getStructuredPacket(&response, 2000);
+  if (status != FINGERPRINT_OK) { logFingerprintTransferStatus("download-finish-ack", status); return false; }
+  if (response.type != FINGERPRINT_ACKPACKET || response.data[0] != FINGERPRINT_OK) {
+    Serial.print(F("FP transfer: download finish rejected, packet type=0x")); Serial.print(response.type, HEX);
+    Serial.print(F(" sensor status=0x")); Serial.println(response.data[0], HEX); return false;
+  }
+  Serial.println(F("FP transfer: sensor accepted template download"));
+  return true;
+}
+
+bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const String &role,
+                                    const String &employeeId, bool active = true) {
+  Serial.print(F("FP backup: starting slot=")); Serial.println(slot);
+  if (!fingerprintBackupTransportSecure()) {
+    Serial.println(F("FP backup failed: MQTT TLS certificate verification is disabled or CA is empty"));
+    showProductionNotice("BACKUP DISABLED", "SET MQTT CA CERT");
+    return false;
+  }
+  if (!mqtt.connected()) { Serial.println(F("FP backup failed: MQTT is disconnected")); return false; }
+  uint8_t templateBytes[768];
+  size_t templateLength = 0;
+  if (!readFingerprintTemplate(slot, templateBytes, sizeof(templateBytes), templateLength)) {
+    Serial.print(F("FP backup failed: sensor template read failed, slot=")); Serial.println(slot);
+    return false;
+  }
+  StaticJsonDocument<1536> document;
+  const String eventId = newId("template");
+  document["event_id"] = eventId;
+  document["event_type"] = "fingerprint_template_backup";
+  document["device_id"] = DoorLockConfig::DEVICE_ID;
+  document["fingerprint_slot"] = slot;
+  document["employee_id"] = employeeId;
+  document["name"] = name;
+  document["role"] = role;
+  document["active"] = active;
+  document["template_format"] = 1;
+  document["template_data"] = encodeBase64(templateBytes, templateLength);
+  String payload;
+  const size_t payloadLength = measureJson(document);
+  if (payloadLength > MQTT_MAX_PACKET_SIZE - 64) {
+    Serial.print(F("FP backup failed: MQTT payload too large bytes=")); Serial.println(payloadLength);
+    return false;
+  }
+  serializeJson(document, payload);
+  const String topic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/events";
+  Serial.print(F("FP backup: publishing slot=")); Serial.print(slot);
+  Serial.print(F(" template_bytes=")); Serial.print(templateLength);
+  Serial.print(F(" mqtt_bytes=")); Serial.println(payload.length());
+  pendingTemplateBackupEventId = eventId;
+  pendingTemplateBackupAcknowledged = false;
+  if (!mqtt.publish(topic.c_str(), payload.c_str(), false)) {
+    Serial.print(F("FP backup failed: MQTT publish returned false, state=")); Serial.println(mqtt.state());
+    pendingTemplateBackupEventId = "";
+    return false;
+  }
+  Serial.println(F("FP backup: waiting up to 20 seconds for database acknowledgement"));
+  const uint32_t startedAt = millis();
+  while (millis() - startedAt < 20000 && !pendingTemplateBackupAcknowledged) {
+    monitorLock();
+    maintainGsm();
+    maintainWifi();
+    if (WiFi.status() != WL_CONNECTED || !mqtt.connected()) break;
+    mqtt.loop();
+    delay(10);
+  }
+  const bool acknowledged = pendingTemplateBackupAcknowledged;
+  pendingTemplateBackupEventId = "";
+  pendingTemplateBackupAcknowledged = false;
+  if (acknowledged) {
+    devicePreferences.putBool((String("template_backup_") + slot).c_str(), true);
+    lastTemplateBackupAttemptAt = 0;
+    Serial.print(F("FP backup complete: database acknowledged slot=")); Serial.println(slot);
+  } else {
+    Serial.print(F("FP backup failed: no database acknowledgement, slot=")); Serial.print(slot);
+    Serial.print(F(" elapsed_ms=")); Serial.print(millis() - startedAt);
+    Serial.print(F(" wifi=")); Serial.print(WiFi.status() == WL_CONNECTED ? F("connected") : F("disconnected"));
+    Serial.print(F(" mqtt=")); Serial.println(mqtt.connected() ? F("connected") : F("disconnected"));
+  }
+  return acknowledged;
+}
+
+bool backupNextFingerprintTemplate() {
+  if (!mqtt.connected() || !fingerprintReady || enrollmentInProgress || metadataRestorePending
+      || !fingerprintBackupTransportSecure()
+      || (lastTemplateBackupAttemptAt > 0 && millis() - lastTemplateBackupAttemptAt < 10000)) return false;
+  for (uint16_t slot = 1; slot < 128; slot++) {
+    const String slotKey = String(slot);
+    if (!fingerprintNames.isKey(slotKey.c_str())
+        || devicePreferences.getBool((String("template_backup_") + slot).c_str(), false)) continue;
+    lastTemplateBackupAttemptAt = millis();
+    const String employeeId = slotEmployeeId(slot);
+    const String name = slotName(slot);
+    const String role = slotRole(slot);
+    if (employeeId.length() == 0 || name.length() == 0 || (role != "ADMIN" && role != "AUTHORIZED")) {
+      Serial.print(F("FP backfill skipped: incomplete local metadata, slot=")); Serial.println(slot);
+      return false;
+    }
+    Serial.print(F("FP backfill: uploading existing slot=")); Serial.println(slot);
+    return queueFingerprintTemplateBackup(slot, name, role, employeeId, slotIsActive(slot));
+  }
+  return false;
+}
+
+bool queueFingerprintRestoreRequest() {
+  if (!fingerprintBackupTransportSecure()) {
+    Serial.println(F("FP restore unavailable: configure MQTT CA and enable certificate verification"));
+    return false;
+  }
+  if (devicePreferences.getString("restore_event", "").length() > 0) {
+    restoreRequiredMinCount = fingerprint.templateCount;
+    Serial.println(F("FP restore: resuming persisted restore request"));
+    return true;
+  }
+  if (!eventQueue.hasCapacity()) { Serial.println(F("FP restore deferred: event queue full")); return false; }
+  if (lastTemplateRestoreAttemptAt > 0 && millis() - lastTemplateRestoreAttemptAt < 30000) return false;
+  restoreExpectedCount = 0;
+  restoreRequiredMinCount = fingerprint.templateCount;
+  restoreCompletedCount = 0;
+  restoreFailedCount = 0;
+  const String eventId = newId("restore");
+  StaticJsonDocument<256> document;
+  document["event_id"] = eventId;
+  document["event_type"] = "fingerprint_restore_request";
+  document["device_id"] = DoorLockConfig::DEVICE_ID;
+  document["template_format"] = 1;
+  String payload;
+  serializeJson(document, payload);
+  if (!queueEvent(payload, eventId, true, true)) {
+    Serial.println(F("FP restore failed: could not persist restore request"));
+    return false;
+  }
+  devicePreferences.putBool("restore_pending", true);
+  devicePreferences.putString("restore_event", eventId.c_str());
+  metadataRestorePending = true;
+  showProductionNotice("RESTORING USERS", "WAIT FOR SYNC");
+  lastTemplateRestoreAttemptAt = millis();
+  Serial.print(F("FP restore requested: local_sensor_templates=")); Serial.print(restoreRequiredMinCount);
+  Serial.print(F(" event=")); Serial.println(eventId);
+  return true;
+}
+
+bool queueFingerprintRestoreResult(const String &transferId, const String &employeeId,
+                                   uint16_t slot, bool success, const String &reason) {
+  const String eventId = newId("restore-result");
+  StaticJsonDocument<384> document;
+  document["event_id"] = eventId;
+  document["event_type"] = "fingerprint_template_restore_result";
+  document["device_id"] = DoorLockConfig::DEVICE_ID;
+  document["transfer_id"] = transferId;
+  document["employee_id"] = employeeId;
+  document["fingerprint_slot"] = slot;
+  document["success"] = success;
+  document["reason"] = reason;
+  String payload;
+  serializeJson(document, payload);
+  const bool queued = queueEvent(payload, eventId, true, true);
+  Serial.print(F("FP restore result queued=")); Serial.print(queued ? F("yes") : F("no"));
+  Serial.print(F(" slot=")); Serial.print(slot);
+  Serial.print(F(" success=")); Serial.println(success ? F("yes") : F("no"));
+  return queued;
+}
+
+bool restoreFingerprintTemplate(JsonObjectConst command) {
+  const uint16_t slot = command["fingerprint_slot"] | 0;
+  const String employeeId = command["employee_id"] | "";
+  const String name = command["name"] | "";
+  const String role = command["role"] | "";
+  const String encoded = command["template_data"] | "";
+  const bool active = command["active"] | false;
+  const uint8_t format = command["template_format"] | 0;
+  uint8_t templateBytes[768];
+  size_t templateLength = 0;
+  Serial.print(F("FP restore: processing slot=")); Serial.print(slot);
+  Serial.print(F(" format=")); Serial.print(format);
+  Serial.print(F(" encoded_bytes=")); Serial.println(encoded.length());
+  if (!fingerprintBackupTransportSecure()) { Serial.println(F("FP restore failed: MQTT TLS is not verified")); return false; }
+  if (slot == 0 || slot >= 128 || employeeId.length() == 0 || name.length() == 0 || name.length() > 40
+      || (role != "ADMIN" && role != "AUTHORIZED") || format != 1) {
+    Serial.println(F("FP restore failed: invalid slot, identity metadata, role, or template format"));
+    return false;
+  }
+  if (!decodeBase64(encoded, templateBytes, sizeof(templateBytes), templateLength)) {
+    Serial.println(F("FP restore failed: invalid base64 or template size"));
+    return false;
+  }
+  Serial.print(F("FP restore: decoded template bytes=")); Serial.println(templateLength);
+
+  bool matchesExisting = false;
+  const uint8_t existingStatus = fingerprint.loadModel(slot);
+  if (existingStatus == FINGERPRINT_OK) {
+    uint8_t existingBytes[768];
+    size_t existingLength = 0;
+    if (!readFingerprintTemplate(slot, existingBytes, sizeof(existingBytes), existingLength)) {
+      Serial.println(F("FP restore failed: could not compare existing sensor slot"));
+      return false;
+    }
+    matchesExisting = existingLength == templateLength && memcmp(existingBytes, templateBytes, templateLength) == 0;
+    if (!matchesExisting) {
+      Serial.println(F("FP restore: existing slot differs; replacing it"));
+      const uint8_t deleteStatus = fingerprint.deleteModel(slot);
+      if (deleteStatus != FINGERPRINT_OK) { logFingerprintTransferStatus("delete-replaced-slot", deleteStatus); return false; }
+    } else {
+      Serial.println(F("FP restore: existing sensor template already matches"));
+    }
+  } else if (existingStatus != FINGERPRINT_BADLOCATION && existingStatus != FINGERPRINT_DBRANGEFAIL) {
+    logFingerprintTransferStatus("check-existing-slot", existingStatus);
+    return false;
+  }
+  if (!matchesExisting) {
+    if (!writeFingerprintTemplate(templateBytes, templateLength)) return false;
+    const uint8_t storeStatus = fingerprint.storeModel(slot);
+    if (storeStatus != FINGERPRINT_OK) { logFingerprintTransferStatus("store-restored-slot", storeStatus); return false; }
+    uint8_t verifiedBytes[768];
+    size_t verifiedLength = 0;
+    if (!readFingerprintTemplate(slot, verifiedBytes, sizeof(verifiedBytes), verifiedLength)) {
+      Serial.println(F("FP restore failed: could not read template back after store"));
+      return false;
+    }
+    if (verifiedLength != templateLength || memcmp(verifiedBytes, templateBytes, templateLength) != 0) {
+      Serial.println(F("FP restore failed: read-back bytes do not match database template"));
+      return false;
+    }
+  }
+
+  const String slotKey = String(slot);
+  if (fingerprintNames.putString(slotKey.c_str(), name.c_str()) == 0) { Serial.println(F("FP restore failed: could not save slot name")); return false; }
+  if (fingerprintRoles.putString(slotKey.c_str(), role.c_str()) == 0) { Serial.println(F("FP restore failed: could not save slot role")); return false; }
+  if (fingerprintIds.putString(slotKey.c_str(), employeeId.c_str()) == 0) { Serial.println(F("FP restore failed: could not save employee ID")); return false; }
+  if (fingerprintActive.putBool(slotKey.c_str(), active) == 0) { Serial.println(F("FP restore failed: could not save active flag")); return false; }
+  if (devicePreferences.getBool("allowlist_set", false)
+      && devicePreferences.putBool((String("allow_") + slot).c_str(), active) == 0) {
+    Serial.println(F("FP restore failed: could not save allowlist flag"));
+    return false;
+  }
+  authorizedSlots[slot] = active;
+  devicePreferences.putBool((String("template_backup_") + slot).c_str(), true);
+  if (role == "ADMIN" && adminSlot() == 0) setAdminSlot(slot);
+  fingerprint.getTemplateCount();
+  hasTemplates = fingerprint.templateCount > 0;
+  Serial.print(F("FP restore complete: slot=")); Serial.print(slot);
+  Serial.print(F(" sensor_templates=")); Serial.println(fingerprint.templateCount);
+  return true;
+}
+
 bool ensureFingerprintReady() {
   if (fingerprintReady) return true;
   deviceWorkflow = DeviceWorkflow::ENROLLING;
@@ -1744,6 +2206,7 @@ bool ensureFingerprintReady() {
 }
 
 void serviceDuringEnrollment() {
+  monitorLock();
   maintainGsm();
   maintainWifi();
   maintainMqtt();
@@ -1782,6 +2245,10 @@ bool enrollOneFingerprint(uint16_t slot) {
 }
 
 bool enrollFingerprint(const String &name, const String &role, const String &employeeId, uint16_t &slot) {
+  if (!fingerprintBackupTransportSecure()) {
+    showProductionNotice("BACKUP REQUIRED", "SET MQTT CA CERT");
+    return false;
+  }
   lastEnrollmentSlotCount = 0;
   lastEnrollmentSlot = 0;
   lastEnrollmentName = name;
@@ -1844,6 +2311,14 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
       return false;
     }
   }
+  for (uint8_t index = 0; index < 3; index++) {
+    if (!queueFingerprintTemplateBackup(enrolledSlots[index], name, role, employeeId)) {
+      rollbackEnrollment(3);
+      enrollmentInProgress = false;
+      clearDeviceWorkflow();
+      return false;
+    }
+  }
   lastEnrollmentSlotCount = 3;
   for (uint8_t index = 0; index < 3; index++) lastEnrollmentSlots[index] = enrolledSlots[index];
   lastEnrollmentSlot = slot;
@@ -1893,11 +2368,17 @@ void monitorFingerprint() {
     }
     fingerprint.getTemplateCount();
     hasTemplates = fingerprint.templateCount > 0;
+    uint16_t knownFingerprintSlots = 0;
+    for (uint16_t slot = 1; slot < 128; slot++) {
+      if (fingerprintNames.isKey(String(slot).c_str())) knownFingerprintSlots++;
+    }
+    metadataRestorePending = devicePreferences.getBool("restore_pending", false)
+        || fingerprint.templateCount != knownFingerprintSlots;
     Serial.print(F("Fingerprint detected; templates: "));
     Serial.println(fingerprint.templateCount);
     showLcdMomentary("FINGERPRINT OK", hasTemplates ? "READY" : "NO TEMPLATES");
   }
-  if (millis() < cooldownUntil || !hasTemplates) return;
+  if (metadataRestorePending || millis() < cooldownUntil || !hasTemplates) return;
   if (fingerprintMatch()) {
     cooldownUntil = millis() + 2500;
     if (lockMode == LockMode::LOCK || !lockController.requestUnlock()) {
@@ -1983,6 +2464,17 @@ void setup() {
   fingerprintRoles.begin("finger_roles", false);
   fingerprintIds.begin("finger_ids", false);
   fingerprintActive.begin("finger_active", false);
+  uint16_t knownFingerprintSlots = 0;
+  for (uint16_t slot = 1; slot < 128; slot++) {
+    if (fingerprintNames.isKey(String(slot).c_str())) knownFingerprintSlots++;
+  }
+  metadataRestorePending = fingerprintReady
+      && (devicePreferences.getBool("restore_pending", false) || fingerprint.templateCount != knownFingerprintSlots);
+  Serial.print(F("FP recovery check: sensor_ready=")); Serial.print(fingerprintReady ? F("yes") : F("no"));
+  Serial.print(F(" sensor_templates=")); Serial.print(fingerprint.templateCount);
+  Serial.print(F(" local_slots=")); Serial.print(knownFingerprintSlots);
+  Serial.print(F(" restore_pending=")); Serial.println(metadataRestorePending ? F("yes") : F("no"));
+  if (metadataRestorePending) showProductionNotice("RESTORING USERS", "WAIT FOR SYNC");
   loadWifiCredentials();
   loadDeviceMode();
   const bool hasSavedAllowlist = devicePreferences.getBool("allowlist_set", false);
@@ -2011,6 +2503,13 @@ void setup() {
   mqtt.setServer(DoorLockConfig::MQTT_HOST, DoorLockConfig::MQTT_PORT);
   mqtt.setSocketTimeout(DoorLockConfig::MQTT_SOCKET_TIMEOUT_S);
   mqtt.setCallback(mqttCallback);
+  if (fingerprintBackupTransportSecure()) {
+    Serial.println(F("FP backup transport: certificate-verified MQTT enabled"));
+  } else if (DoorLockConfig::MQTT_TLS_INSECURE) {
+    Serial.println(F("FP backup disabled: MQTT_TLS_INSECURE must be false"));
+  } else {
+    Serial.println(F("FP backup disabled: MQTT_CA_CERT is empty"));
+  }
   lastDisplayedWifiStatus = -1;
   maintainWifi();
   showLcdMomentary("STARTING", lockStateName(lockController.state()));
@@ -2022,9 +2521,9 @@ void loop() {
 }
 
 void maintainLockAndCommunication() {
+  monitorLock();
   maintainGsm();
   monitorFingerprint();
-  monitorLock();
   maintainWifi();
   maintainMqtt();
   updateIdleDisplay();

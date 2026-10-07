@@ -27,7 +27,8 @@ Railway:
    `JWT_SECRET`, `JWT_EXPIRES_IN`, `SEED_ADMIN_USERNAME`,
    `SEED_ADMIN_PASSWORD`, `SEED_ADMIN_PHONE`, `DEVICE_ID`,
    `MQTT_HOST`, `MQTT_PORT=8883`, `MQTT_USE_TLS=true`,
-   `MQTT_USERNAME`, `MQTT_PASSWORD`, and `MQTT_TOPIC_PREFIX`.
+  `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TOPIC_PREFIX`, and
+  `FINGERPRINT_TEMPLATE_KEY`.
    Leave certificate-path variables empty when the managed MQTT provider
    uses a publicly trusted certificate. Never copy the local `.env` into
    the deployment.
@@ -37,11 +38,11 @@ Railway:
 6. Open the Railway HTTPS URL and verify `/api/health`. Optionally attach
    a domain you control; Railway manages the HTTPS certificate.
 7. In [door_lock_config.h](firmware/dLockCode/door_lock_config.h), set
-   `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, and
-   `MQTT_CA_CERT`, then reflash the ESP32 with Wi-Fi available at the
-   installation site. For testing only, `MQTT_CA_CERT` may be empty, but
-   production firmware should verify the broker certificate and must not
-   use `setInsecure()`.
+  `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, and the
+  broker CA in `MQTT_CA_CERT`; set `MQTT_TLS_INSECURE` to `false`, then
+  reflash the ESP32. Biometric backup and restore are disabled unless
+  certificate-verified MQTT is enabled. Enrollment waits for an encrypted
+  database backup acknowledgement and rolls back if it cannot be stored.
 
 The managed platform replaces Apache/MySQL/Mosquitto administration, but
 the application still needs database backups and external uptime
@@ -104,9 +105,10 @@ auto-detect their own base path from the URL.
 1. Open `http://localhost/phpmyadmin`.
 2. Create a new database, e.g. `door_lock`.
 4. Open its **Import** tab, choose `schema.sql` from this project, click
-  **Go**. This creates all application tables, including `device_commands`
-  and `auth_login_attempts` — no seed data yet. For an existing database,
-  apply `migrations/001_device_commands_and_modes.sql`.
+  **Go**. This creates all application tables, including encrypted
+  fingerprint-template backups — no seed data yet. For an existing database,
+  apply `migrations/001_device_commands_and_modes.sql` and
+  `migrations/002_fingerprint_template_backup.sql`.
 
 ## 5. Configure `.env`
 
@@ -124,7 +126,22 @@ DB_PASS=
 SEED_ADMIN_USERNAME=admin
 SEED_ADMIN_PASSWORD=<something you'll change immediately>
 SEED_ADMIN_PHONE=+15550000000
+FINGERPRINT_TEMPLATE_KEY=<base64-encoded random 32-byte key>
 ```
+
+Generate the template key once and set the same value for both the web
+service and MQTT worker. In PowerShell:
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+```
+
+Store the key securely and keep a protected backup: losing it makes encrypted
+biometric backups unrecoverable. Do not rotate it unless existing templates
+are re-encrypted.
 
 The `MQTT_*` values only matter once you're connecting a real device —
 see below.
@@ -207,10 +224,12 @@ Install `PubSubClient`, `ArduinoJson`, `ESP32Servo`,
 PlatformIO.
 
 Set the initial Wi-Fi and MQTT broker values in `firmware/dLockCode/door_lock_config.h` through a private build
-configuration before flashing. The default MQTT TLS fallback is
-for bench testing only; provide `MQTT_CA_CERT` for production. `SERVO_PIN`
-and `LOCKED_LIMIT_PIN` must be verified against the actual wiring. The single
-limit input represents locked when active and unlocked when released.
+configuration before flashing. Biometric template backup requires a valid
+`MQTT_CA_CERT` and `MQTT_TLS_INSECURE=false`. There is no lock position sensor;
+the reported lock state is based on firmware timing and command acknowledgement.
+For troubleshooting, open Serial Monitor at **115200 baud** and look for
+`FP transfer`, `FP backup`, `FP restore`, and `FP recovery check` messages.
+These logs report status codes and byte counts, never template contents.
 
 ### Wi-Fi provisioning by SMS
 

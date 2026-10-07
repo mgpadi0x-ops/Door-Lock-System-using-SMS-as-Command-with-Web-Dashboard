@@ -24,6 +24,7 @@
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/enrollment.php';
+require_once __DIR__ . '/lib/fingerprint_templates.php';
 
 if (!function_exists('env')) {
     function env(string $key, $default = null) {
@@ -261,36 +262,10 @@ function mqtt_upsert_status(PDO $pdo, string $deviceId, array $payload, bool $re
         'now2' => $now,
         'queue_depth' => $payload['queue_depth'] ?? 0,
     ]);
-    if (!empty($payload['command_id']) && in_array($payload['mode'] ?? '', ['LOCK','UNLOCK','ADMIN','AUTHORIZED','GUEST'], true)) {
-        $desired = $payload['mode'];
-        $stmt = $pdo->prepare("UPDATE device_commands SET status='confirmed', acknowledged_at=?
-          WHERE command_id=? AND device_id=? AND status='pending' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.mode'))=?");
-        $stmt->execute([$now, $payload['command_id'], $deviceId, $desired]);
-        if ($stmt->rowCount() > 0) {
-            $command = $pdo->prepare('SELECT requested_by, payload FROM device_commands WHERE command_id=? AND device_id=?');
-            $command->execute([$payload['command_id'], $deviceId]);
-            $commandRow = $command->fetch();
-            $commandPayload = is_array($commandRow) ? json_decode($commandRow['payload'], true) : [];
-            $detail = 'Dashboard command confirmed by device';
-            if (is_array($commandPayload) && !empty($commandPayload['schedule'])) {
-                $detail .= ' with guest schedule';
-            }
-            $log = $pdo->prepare(
-                "INSERT INTO access_log (event_type, admin_phone, mode, detail, device_id, device_timestamp, synced_at, source, actor_type, actor_id, actor_phone)
-                 VALUES ('dashboard_command', ?, ?, ?, ?, ?, ?, 'dashboard', 'admin', ?, ?)"
-            );
-            $log->execute([
-                $commandRow['requested_by'] ?? null,
-                $desired,
-                $detail,
-                $deviceId,
-                $payload['device_timestamp'] ?? null,
-                $now,
-                $commandRow['requested_by'] ?? null,
-                $commandRow['requested_by'] ?? null,
-            ]);
-        }
-    }
+    // IMPORTANT: command acknowledgement and lock-state truth are separate
+    // facts. A status update may reflect the hardware's current physical state,
+    // but it does not establish that the command has completed successfully.
+    // Command lifecycle is handled by explicit command/event acknowledgements.
 }
 
 function mqtt_event_exists(PDO $pdo, string $eventId): bool {
@@ -305,6 +280,12 @@ function mqtt_event_exists(PDO $pdo, string $eventId): bool {
     }
 
     $stmt = $pdo->prepare('SELECT 1 FROM sms_log WHERE event_id = ? LIMIT 1');
+    $stmt->execute([$eventId]);
+    if ($stmt->fetch()) {
+        return true;
+    }
+
+    $stmt = $pdo->prepare('SELECT 1 FROM fingerprint_template_events WHERE event_id = ? LIMIT 1');
     $stmt->execute([$eventId]);
     return (bool) $stmt->fetch();
 }
@@ -362,7 +343,7 @@ function mqtt_insert_sms_event(PDO $pdo, array $row): void {
 
 function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void {
     $sql = "UPDATE device_commands
-             SET status = 'failed',
+             SET status = 'timed_out',
                  acknowledged_at = NOW(),
                  failure_reason = 'Device timed out waiting for confirmation'
              WHERE status = 'pending'
@@ -390,15 +371,79 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         return;
     }
 
+    if ($eventType === 'fingerprint_template_backup') {
+        fingerprint_template_store($pdo, (string) $eventId, $deviceId, $payload);
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+        return;
+    }
+
+    if ($eventType === 'fingerprint_template_restore_result') {
+        $slot = filter_var($payload['fingerprint_slot'] ?? null, FILTER_VALIDATE_INT);
+        if ($slot === false || $slot < 1 || $slot >= 128) {
+            throw new RuntimeException('Invalid fingerprint template restore result');
+        }
+        $success = !empty($payload['success']);
+        $stmt = $pdo->prepare('UPDATE fingerprint_templates
+            SET last_restored_at=?, restore_error=?
+            WHERE device_id=? AND fingerprint_slot=?');
+        $stmt->execute([$success ? now_utc() : null, $success ? null : substr((string) ($payload['reason'] ?? 'Restore failed'), 0, 255), $deviceId, $slot]);
+        fingerprint_template_record_event($pdo, (string) $eventId, $deviceId, 'fingerprint_template_restore_result');
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+        return;
+    }
+
+    if ($eventType === 'fingerprint_restore_request') {
+        $stmt = $pdo->prepare('SELECT * FROM fingerprint_templates WHERE device_id = ? ORDER BY fingerprint_slot');
+        $stmt->execute([$deviceId]);
+        $topic = "{$prefix}/{$deviceId}/commands";
+        $templateCount = 0;
+        foreach ($stmt->fetchAll() as $row) {
+            $template = fingerprint_template_decrypt($row);
+            $command = [
+                'type' => 'RESTORE_TEMPLATE',
+                'transfer_id' => (string) $eventId,
+                'employee_id' => $row['employee_id'],
+                'name' => $row['employee_name'],
+                'role' => $row['employee_role'],
+                'active' => (bool) $row['employee_active'],
+                'fingerprint_slot' => (int) $row['fingerprint_slot'],
+                'template_format' => (int) $row['template_format'],
+                'template_sha256' => $row['template_sha256'],
+                'template_data' => base64_encode($template),
+            ];
+            $mqtt->publish($topic, json_encode($command, JSON_THROW_ON_ERROR), 1, false);
+            $templateCount++;
+        }
+        $mqtt->publish($topic, json_encode([
+            'type' => 'RESTORE_COMPLETE',
+            'transfer_id' => (string) $eventId,
+            'template_count' => $templateCount,
+        ], JSON_THROW_ON_ERROR), 1, false);
+        fingerprint_template_record_event($pdo, (string) $eventId, $deviceId, 'fingerprint_restore_request');
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+        return;
+    }
+
     // Command acknowledgements are idempotent and never claim physical success
     // until the device reports the resulting lock state in a status message.
     $commandId = $payload['command_id'] ?? null;
-    if ($commandId && in_array($eventType, ['command_ack', 'command_applied', 'command_failed'], true)) {
-        $status = $eventType === 'command_failed' ? 'failed' : 'confirmed';
+    $eventStatus = null;
+    if ($commandId && in_array($eventType, ['command_ack', 'command_applied', 'command_failed', 'command_rejected', 'command_timed_out'], true)) {
+        $successValue = filter_var($payload['success'] ?? true, FILTER_VALIDATE_BOOLEAN);
+        if ($eventType === 'command_rejected' || ($eventType === 'command_failed' && !$successValue)) {
+            $eventStatus = 'rejected';
+        } elseif ($eventType === 'command_timed_out') {
+            $eventStatus = 'timed_out';
+        } elseif ($eventType === 'command_failed' || $eventType === 'command_ack') {
+            $eventStatus = $successValue ? 'confirmed' : 'failed';
+        } else {
+            $eventStatus = 'confirmed';
+        }
+
         $stmt = $pdo->prepare("UPDATE device_commands SET status=?, acknowledged_at=?, failure_reason=?
           WHERE command_id=? AND device_id=? AND status='pending'");
-        $stmt->execute([$status, now_utc(), $payload['reason'] ?? null, $commandId, $deviceId]);
-        if ($status === 'confirmed') {
+        $stmt->execute([$eventStatus, now_utc(), $payload['reason'] ?? null, $commandId, $deviceId]);
+        if ($eventStatus === 'confirmed') {
             $command = $pdo->prepare('SELECT command_code, payload, requested_by FROM device_commands WHERE command_id=? AND device_id=?');
             $command->execute([$commandId, $deviceId]);
             $commandRow = $command->fetch();
@@ -406,6 +451,8 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                 $deletePayload = json_decode($commandRow['payload'], true);
                 if (!empty($deletePayload['employee_id'])) {
                     $pdo->prepare('DELETE FROM employees WHERE id=?')->execute([$deletePayload['employee_id']]);
+                    $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
+                        ->execute([$deviceId, $deletePayload['employee_id']]);
                 }
             }
             if ($commandRow && $commandRow['command_code'] === 'UPDATE_USER') {
@@ -417,6 +464,14 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                         !empty($updatePayload['active']) ? 'active' : 'inactive',
                         $updatePayload['employee_id'],
                     ]);
+                    $pdo->prepare('UPDATE fingerprint_templates SET employee_name=?, employee_role=?, employee_active=?, updated_at=? WHERE device_id=? AND employee_id=?')->execute([
+                        $updatePayload['name'] ?? '',
+                        $updatePayload['role'] ?? 'AUTHORIZED',
+                        !empty($updatePayload['active']) ? 1 : 0,
+                        now_utc(),
+                        $deviceId,
+                        $updatePayload['employee_id'],
+                    ]);
                 }
             }
         } else {
@@ -426,7 +481,7 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         }
         if ($commandRow && $commandRow['command_code'] === 'SET_MODE') {
             $commandPayload = json_decode($commandRow['payload'], true);
-            $detail = $status === 'confirmed' ? 'Device acknowledged mode command' : 'Device rejected mode command';
+            $detail = $eventStatus === 'confirmed' ? 'Device acknowledged mode command' : 'Device rejected mode command';
             if (!empty($payload['reason'])) {
                 $detail .= ': ' . $payload['reason'];
             }
@@ -460,6 +515,8 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
         if ($employeeId) {
             fail_enrollment($pdo, $employeeId);
+            $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
+                ->execute([$deviceId, $employeeId]);
         }
             $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;

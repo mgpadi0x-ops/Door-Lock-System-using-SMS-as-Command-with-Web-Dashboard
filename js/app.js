@@ -218,24 +218,33 @@ function renderDeviceCards(devices) {
     return;
   }
 
-  container.innerHTML = devices.map((d) => `
-    <div class="panel">
-      <div class="topbar">
-        <h2 style="margin:0">${escapeHtml(d.device_id)}</h2>
-        <span class="pill">
-          <span class="pill-dot ${d.connectivity === 'online' ? 'live dot-online' : 'dot-offline'}"></span>
-          ${d.connectivity === 'online' ? 'online' : 'offline'}
-        </span>
+  container.innerHTML = devices.map((d) => {
+    const connectivity = (d.connectivity || 'unknown').toLowerCase();
+    const commandStatus = d.command_status || '—';
+    const statusLabel = d.status_label || 'Unknown';
+    const lastCommandSummaryText = d.last_command ? lastCommandSummary(d.last_command) : 'No command';
+    return `
+      <div class="panel">
+        <div class="topbar">
+          <h2 style="margin:0">${escapeHtml(d.device_id)}</h2>
+          <span class="pill">
+            <span class="pill-dot ${connectivity === 'online' ? 'live dot-online' : 'dot-offline'}"></span>
+            ${escapeHtml(connectivity)}
+          </span>
+        </div>
+        <div class="stat-row"><span class="stat-label">Connectivity</span><span class="stat-value">${escapeHtml(connectivity)}</span></div>
+        <div class="stat-row"><span class="stat-label">Mode</span><span class="stat-value mode-${d.mode}">${d.mode}</span></div>
+        <div class="stat-row"><span class="stat-label">Physical lock state</span><span class="stat-value">${escapeHtml(d.lock_state || 'UNKNOWN')}</span></div>
+        <div class="stat-row"><span class="stat-label">Command status</span><span class="stat-value">${escapeHtml(commandStatus)}</span></div>
+        <div class="stat-row"><span class="stat-label">Status</span><span class="stat-value">${escapeHtml(statusLabel)}</span></div>
+        ${d.last_command ? `<div class="stat-row"><span class="stat-label">Last command</span><span class="stat-value">${escapeHtml(lastCommandSummaryText)}</span></div>` : ''}
+        ${d.mode === 'GUEST' && d.guest_until ? `<div class="stat-row"><span class="stat-label">Guest window ends</span><span class="stat-value">${formatTime(d.guest_until)}</span></div>` : ''}
+        <div class="stat-row"><span class="stat-label">Battery</span><span class="stat-value">${d.battery != null ? d.battery + '%' : '—'}</span></div>
+        <div class="stat-row"><span class="stat-label">Queue depth</span><span class="stat-value">${d.queue_depth ?? 0}</span></div>
+        <div class="stat-row"><span class="stat-label">Last seen</span><span class="stat-value">${formatTime(d.last_seen)}</span></div>
       </div>
-      <div class="stat-row"><span class="stat-label">Mode</span><span class="stat-value mode-${d.mode}">${d.mode}</span></div>
-      <div class="stat-row"><span class="stat-label">Physical lock state</span><span class="stat-value">${escapeHtml(d.lock_state || 'UNKNOWN')}</span></div>
-      ${d.last_command ? `<div class="stat-row"><span class="stat-label">Last command</span><span class="stat-value">${escapeHtml(lastCommandSummary(d.last_command))}</span></div>` : ''}
-      ${d.mode === 'GUEST' && d.guest_until ? `<div class="stat-row"><span class="stat-label">Guest window ends</span><span class="stat-value">${formatTime(d.guest_until)}</span></div>` : ''}
-      <div class="stat-row"><span class="stat-label">Battery</span><span class="stat-value">${d.battery != null ? d.battery + '%' : '—'}</span></div>
-      <div class="stat-row"><span class="stat-label">Offline queue depth</span><span class="stat-value">${d.queue_depth ?? 0}</span></div>
-      <div class="stat-row"><span class="stat-label">Last synced</span><span class="stat-value">${formatTime(d.last_synced)}</span></div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 function renderLogTail(elementId, rows) {
@@ -254,13 +263,19 @@ function renderLogTail(elementId, rows) {
 }
 
 function logSummary(r) {
-  const actor = r.admin_phone || r.from_phone || r.employee_id || r.actor_id || r.device_id || 'system';
+  const actor = logActor(r);
   if (r.event_type === 'fingerprint') return `Employee ${r.employee_id || '?'} · ${r.detail || 'fingerprint access'} · ${actor}`;
   if (r.event_type === 'key_override') return `Manual key used · ${actor} · ${r.detail || ''}`;
   if (r.event_type === 'guest_access') return `Guest entry · ${actor} · ${r.detail || ''}`;
   if (r.event_type === 'dashboard_command') return `${actor} set mode ${r.mode || 'unknown'} · ${r.detail || ''}`;
   if (r.event_type === 'sms_command') return `SMS from ${r.from_phone || actor} · ${r.command_raw || r.reason || r.detail || ''}`;
   return `${actor} · ${r.detail || r.device_id}`;
+}
+
+function logActor(r) {
+  const phone = r.admin_phone || r.actor_phone || r.from_phone;
+  if (r.admin_name) return phone ? `${r.admin_name} (${phone})` : r.admin_name;
+  return r.employee_id || r.actor_id || phone || r.device_id || 'system';
 }
 
 // ============================================================
@@ -281,19 +296,32 @@ async function loadEmployees() {
 
 function renderEmployees(employees) {
   const body = document.getElementById('employeeTableBody');
-  body.innerHTML = employees.map((emp) => `
+  body.innerHTML = employees.map((emp) => {
+    let slotCount = emp.fingerprint_slot ? 1 : 0;
+    try {
+      const slots = JSON.parse(emp.fingerprint_slots || '[]');
+      if (Array.isArray(slots) && slots.length > 0) slotCount = slots.length;
+    } catch (_) { /* fall back to the primary slot */ }
+    const backupCount = Number(emp.template_backup_count || 0);
+    const restoreErrors = Number(emp.template_restore_error_count || 0);
+    const backupStatus = restoreErrors > 0
+      ? `${backupCount}/${slotCount} · restore issue`
+      : `${backupCount}/${slotCount} backed up`;
+    return `
     <tr>
       <td><input type="checkbox" class="authorized-user" data-slots="${escapeHtml(emp.fingerprint_slots || JSON.stringify(emp.fingerprint_slot ? [Number(emp.fingerprint_slot)] : []))}" ${emp.status === 'active' ? 'checked' : ''} ${emp.fingerprint_slot ? '' : 'disabled'} aria-label="Allow ${escapeHtml(emp.name)}"></td>
       <td><input class="user-name" value="${escapeHtml(emp.name)}" data-id="${escapeHtml(emp.id)}"></td>
       <td><input class="user-role" value="${escapeHtml(emp.role || 'AUTHORIZED')}" data-id="${escapeHtml(emp.id)}"></td>
       <td><span class="badge ${emp.status === 'active' ? 'ok' : 'bad'}">${emp.status === 'inactive' ? 'Inactive' : 'Active'}</span></td>
+      <td>${escapeHtml(backupStatus)}</td>
       <td>
         <button class="btn" data-action="toggle" data-id="${escapeHtml(emp.id)}" data-status="${emp.status}">${emp.status === 'active' ? 'Deactivate' : 'Reactivate'}</button>
         <button class="btn" data-action="save" data-id="${escapeHtml(emp.id)}">Save</button>
         <button class="btn danger" data-action="delete" data-id="${escapeHtml(emp.id)}">Delete</button>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 
   body.querySelectorAll('button[data-action="toggle"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -486,7 +514,7 @@ async function loadSmsLog() {
     document.getElementById('smsTableBody').innerHTML = rows.map((r) => `
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
-        <td class="mono">${escapeHtml(r.from_phone)}</td>
+        <td class="mono">${escapeHtml(logActor(r))}</td>
         <td class="mono">${escapeHtml(r.command_raw)}</td>
         <td><span class="badge ${r.accepted ? 'ok' : 'bad'}">${r.accepted ? 'accepted' : 'rejected'}</span> ${r.reason ? `<span class="text-muted">${escapeHtml(r.reason)}</span>` : ''}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>
@@ -514,7 +542,7 @@ async function loadAccessLog() {
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
         <td>${escapeHtml(String(r.event_type || 'unknown').replace('_', ' '))}</td>
-        <td class="mono">${escapeHtml(r.employee_id || r.admin_phone || '—')}</td>
+        <td class="mono">${escapeHtml(logActor(r))}</td>
         <td>${escapeHtml(r.mode || '—')}</td>
         <td class="text-muted">${escapeHtml(r.detail || '—')}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>

@@ -6,7 +6,7 @@ ALTER TABLE device_status ADD COLUMN IF NOT EXISTS guest_schedule JSON NULL AFTE
 CREATE TABLE IF NOT EXISTS device_commands (
   command_id VARCHAR(64) PRIMARY KEY, device_id VARCHAR(100) NOT NULL,
   command_code VARCHAR(32) NOT NULL, payload JSON NOT NULL,
-  status ENUM('pending','confirmed','failed') NOT NULL DEFAULT 'pending',
+  status ENUM('pending','confirmed','rejected','failed','timed_out') NOT NULL DEFAULT 'pending',
   requested_by VARCHAR(100), requested_at DATETIME NOT NULL,
   acknowledged_at DATETIME NULL, failure_reason VARCHAR(255),
   INDEX(device_id,requested_at)

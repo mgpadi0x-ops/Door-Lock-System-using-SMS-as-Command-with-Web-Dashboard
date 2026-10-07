@@ -16,22 +16,28 @@ function access_log_list(): void {
     }
     $limit = min($limit, 500); // cap to avoid accidentally dumping the whole table
 
-    $sql = 'SELECT * FROM access_log WHERE 1=1';
+        $sql = 'SELECT access_log.*,
+                COALESCE(phone_admin.name, username_admin.name) AS admin_name
+                FROM access_log
+                LEFT JOIN admins AS phone_admin
+                    ON phone_admin.phone = COALESCE(access_log.admin_phone, access_log.actor_phone)
+                LEFT JOIN admins AS username_admin ON username_admin.username = access_log.actor_id
+                WHERE 1=1';
     $params = [];
 
     if ($deviceId) {
-        $sql .= ' AND device_id = ?';
+        $sql .= ' AND access_log.device_id = ?';
         $params[] = $deviceId;
     }
     if ($eventType) {
-        $sql .= ' AND event_type = ?';
+        $sql .= ' AND access_log.event_type = ?';
         $params[] = $eventType;
     }
 
     // LIMIT is interpolated directly (not bound) since PDO's native
     // prepared statements for MySQL don't reliably accept a bound
     // parameter there — safe here because $limit was cast to int above.
-    $sql .= ' ORDER BY synced_at DESC LIMIT ' . $limit;
+    $sql .= ' ORDER BY access_log.synced_at DESC LIMIT ' . $limit;
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
