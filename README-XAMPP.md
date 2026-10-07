@@ -109,7 +109,9 @@ auto-detect their own base path from the URL.
   fingerprint-template backups — no seed data yet. For an existing database,
   apply `migrations/001_device_commands_and_modes.sql` and
   `migrations/002_fingerprint_template_backup.sql` and
-  `migrations/003_admin_fingerprint_enrollment.sql`.
+  `migrations/003_admin_fingerprint_enrollment.sql` and
+  `migrations/004_access_log_actor_fields.sql` and
+  `migrations/005_device_command_timeout_status.sql`.
 
 ## 5. Configure `.env`
 

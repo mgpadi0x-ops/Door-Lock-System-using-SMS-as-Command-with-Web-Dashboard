@@ -1245,6 +1245,14 @@ bool publishEventPayload(const String &eventId, const String &payload) {
     Serial.print(eventId);
     Serial.print(F(" (payload bytes="));
     Serial.print(payload.length());
+    Serial.print(F(", topic bytes="));
+    Serial.print(topic.length());
+    Serial.print(F(", buffer bytes="));
+    Serial.print(mqtt.getBufferSize());
+    Serial.print(F(", connected="));
+    Serial.print(mqtt.connected() ? F("yes") : F("no"));
+    Serial.print(F(", state="));
+    Serial.print(mqtt.state());
     Serial.println(F(")"));
     return false;
   }
@@ -2658,7 +2666,8 @@ void setup() {
   if (!mqtt.setBufferSize(MQTT_MAX_PACKET_SIZE)) {
     Serial.println(F("MQTT: failed to allocate 2048-byte packet buffer."));
   } else {
-    Serial.println(F("MQTT: 2048-byte packet buffer configured."));
+    Serial.print(F("MQTT: packet buffer configured, bytes="));
+    Serial.println(mqtt.getBufferSize());
   }
   mqtt.setServer(DoorLockConfig::MQTT_HOST, DoorLockConfig::MQTT_PORT);
   mqtt.setSocketTimeout(DoorLockConfig::MQTT_SOCKET_TIMEOUT_S);
