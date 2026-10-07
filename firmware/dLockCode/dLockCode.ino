@@ -1896,21 +1896,34 @@ void maintainMqtt() {
   templateRestoreRequested = false;
   if (millis() - lastMqttAttempt < DoorLockConfig::MQTT_RETRY_INTERVAL_MS) return;
   lastMqttAttempt = millis();
+  String clientId = "doorlock";
+  for (const char *character = DoorLockConfig::DEVICE_ID;
+       *character != '\0' && clientId.length() < 23; character++) {
+    if ((*character >= 'a' && *character <= 'z') || (*character >= 'A' && *character <= 'Z')
+        || (*character >= '0' && *character <= '9')) {
+      clientId += *character;
+    }
+  }
   const String commandTopic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/commands";
   const String ackTopic = String(DoorLockConfig::MQTT_TOPIC_PREFIX) + "/" + DoorLockConfig::DEVICE_ID + "/ack/+";
   Serial.print(F("MQTT: connecting to "));
   Serial.print(DoorLockConfig::MQTT_HOST);
   Serial.print(F(":"));
   Serial.println(DoorLockConfig::MQTT_PORT);
-  if (mqtt.connect((String("door-lock-") + DoorLockConfig::DEVICE_ID).c_str(), DoorLockConfig::MQTT_USERNAME,
-                  DoorLockConfig::MQTT_PASSWORD)) {
+  Serial.print(F("MQTT: client ID="));
+  Serial.print(clientId);
+  Serial.print(F(" length="));
+  Serial.println(clientId.length());
+  if (mqtt.connect(clientId.c_str(), DoorLockConfig::MQTT_USERNAME, DoorLockConfig::MQTT_PASSWORD)) {
     mqtt.subscribe(commandTopic.c_str(), 1);
     mqtt.subscribe(ackTopic.c_str(), 1);
     Serial.println(F("MQTT: connected."));
     publishStatus();
   } else {
     Serial.print(F("MQTT: connect failed, state="));
-    Serial.println(mqtt.state());
+    Serial.print(mqtt.state());
+    Serial.print(F(" client_id="));
+    Serial.println(clientId);
   }
 }
 
