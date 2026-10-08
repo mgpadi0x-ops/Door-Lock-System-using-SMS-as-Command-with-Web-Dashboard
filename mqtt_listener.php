@@ -370,25 +370,6 @@ function mqtt_handle_sms_command_event(PDO $pdo, string $deviceId, array $payloa
         'actor_phone' => $sender,
     ]);
 
-    if (!$accepted) {
-        $detail = 'Rejected SMS';
-        if ($reason) $detail .= ': ' . $reason;
-        if ($command !== '') $detail .= '; command: ' . $command;
-        mqtt_insert_access_event($pdo, [
-            'event_id' => $payload['event_id'] ?? null,
-            'event_type' => 'sms_command',
-            'employee_id' => null,
-            'admin_phone' => null,
-            'mode' => null,
-            'detail' => $detail,
-            'device_id' => $deviceId,
-            'device_timestamp' => $payload['device_timestamp'] ?? null,
-            'source' => 'device',
-            'actor_type' => 'sms',
-            'actor_id' => $sender,
-            'actor_phone' => $sender,
-        ]);
-    }
 }
 
 function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void {
@@ -731,6 +712,14 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
             $detail = $eventStatus === 'confirmed' ? 'Device acknowledged mode command' : 'Device rejected mode command';
             if (!empty($payload['reason'])) {
                 $detail .= ': ' . $payload['reason'];
+            }
+            if ($eventStatus === 'confirmed' && is_array($commandPayload) && ($commandPayload['mode'] ?? null) === 'GUEST') {
+                $schedule = $commandPayload['schedule'] ?? null;
+                if (is_array($schedule) && isset($schedule[0]['start'], $schedule[0]['end'])) {
+                    $detail = 'Guest access scheduled: ' . $schedule[0]['start'] . ' to ' . $schedule[0]['end'];
+                } elseif (is_numeric($commandPayload['minutes'] ?? null)) {
+                    $detail = 'Guest access timed: ' . $commandPayload['minutes'] . ' minutes';
+                }
             }
             $log = $pdo->prepare(
                 "INSERT IGNORE INTO access_log (event_id, event_type, mode, detail, device_id, synced_at, source, actor_type, actor_id)

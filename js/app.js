@@ -544,7 +544,7 @@ async function loadAccessLog() {
         <td>${escapeHtml(String(r.event_type || 'unknown').replace('_', ' '))}</td>
         <td class="mono">${escapeHtml(logActor(r))}</td>
         <td>${escapeHtml(r.mode || '—')}</td>
-        <td class="text-muted"><span class="${accessLogDetailClass(r.detail)}">${escapeHtml(r.detail || '—')}</span></td>
+        <td class="text-muted ${accessLogDetailClass(r.detail)}">${escapeHtml(r.detail || '—')}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>
       </tr>
     `).join('') || `<tr><td colspan="6" class="text-muted">No events match this filter.</td></tr>`;

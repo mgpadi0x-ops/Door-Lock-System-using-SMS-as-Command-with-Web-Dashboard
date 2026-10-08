@@ -272,8 +272,8 @@ tr:last-child td { border-bottom: none; }
 .badge.bad { background: rgba(229, 72, 77, 0.15); color: var(--signal-red); }
 .badge.pending { background: rgba(232, 163, 61, 0.15); color: var(--signal-amber); }
 .badge.neutral { background: rgba(139, 164, 187, 0.12); color: var(--text-muted); }
-.access-result-granted { color: var(--signal-green); font-weight: 600; }
-.access-result-denied { color: var(--signal-red); font-weight: 600; }
+.text-muted.access-result-granted { color: var(--signal-green); font-weight: 600; }
+.text-muted.access-result-denied { color: var(--signal-red); font-weight: 600; }
 
 /* ---------- Forms ---------- */
 

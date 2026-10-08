@@ -1704,7 +1704,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
         if (requestedUntilEpoch == 0) {
           const time_t nowEpoch = time(nullptr);
           if (nowEpoch < 1700000000) policyValid = false;
-          else requestedUntilEpoch = nowEpoch + (time_t)minutes * 60;
+            else requestedUntilEpoch = nowEpoch + (time_t)requestedGuestMinutes * 60;
         }
         if (requestedUntilEpoch < 1700000000
             || (time(nullptr) >= 1700000000 && requestedUntilEpoch <= time(nullptr))) policyValid = false;
@@ -1817,12 +1817,6 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     if (requestedMode == LockMode::GUEST && guestAccessActive(time(nullptr))) lockController.requestUnlock();
 
     acknowledgeCommand(true, "Access policy applied");
-    if (requestedMode == LockMode::GUEST) {
-      const String guestDetail = requestedScheduleActive
-          ? "Guest access scheduled: " + iso8601UtcFromEpoch(requestedStartEpoch) + " to " + iso8601UtcFromEpoch(requestedEndEpoch)
-          : "Guest access timed: " + String(requestedGuestMinutes) + " minutes";
-      queueNewEvent("dashboard_command", guestDetail);
-    }
     publishStatus();
   } else if (strcmp(type, "REGISTER") == 0 || strcmp(type, "ENROLL") == 0) {
     if (!eventQueue.hasCapacity(2)) {
