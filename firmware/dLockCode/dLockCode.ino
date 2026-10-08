@@ -1689,14 +1689,15 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     time_t requestedUntilEpoch = 0;
     time_t requestedStartEpoch = 0;
     time_t requestedEndEpoch = 0;
+    uint32_t requestedGuestMinutes = 0;
     bool requestedScheduleActive = false;
     bool policyValid = true;
     if (requestedMode == LockMode::GUEST) {
-      const uint32_t minutes = document["minutes"] | 0;
+      requestedGuestMinutes = document["minutes"] | 0;
       JsonArray schedule = document["schedule"].as<JsonArray>();
-      const bool hasDuration = minutes > 0;
+      const bool hasDuration = requestedGuestMinutes > 0;
       const bool hasSchedule = !schedule.isNull();
-      if (hasDuration == hasSchedule || (hasSchedule && schedule.size() != 1) || minutes > 525600) policyValid = false;
+      if (hasDuration == hasSchedule || (hasSchedule && schedule.size() != 1) || requestedGuestMinutes > 525600) policyValid = false;
 
       if (policyValid && hasDuration) {
         requestedUntilEpoch = document["guest_until_epoch"] | 0;
@@ -1816,6 +1817,12 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     if (requestedMode == LockMode::GUEST && guestAccessActive(time(nullptr))) lockController.requestUnlock();
 
     acknowledgeCommand(true, "Access policy applied");
+    if (requestedMode == LockMode::GUEST) {
+      const String guestDetail = requestedScheduleActive
+          ? "Guest access scheduled: " + iso8601UtcFromEpoch(requestedStartEpoch) + " to " + iso8601UtcFromEpoch(requestedEndEpoch)
+          : "Guest access timed: " + String(requestedGuestMinutes) + " minutes";
+      queueNewEvent("dashboard_command", guestDetail);
+    }
     publishStatus();
   } else if (strcmp(type, "REGISTER") == 0 || strcmp(type, "ENROLL") == 0) {
     if (!eventQueue.hasCapacity(2)) {
@@ -2618,30 +2625,47 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
   return true;
 }
 
-bool fingerprintMatch() {
+bool fingerprintMatch(String &rejectionReason) {
+  rejectionReason = "";
   if (!fingerprintReady) return false;
   const uint8_t imageResult = fingerprint.getImage();
   if (imageResult != FINGERPRINT_OK) return false;
+  activeEmployeeId = "";
+  activeEmployeeName = "";
   Serial.println(F("Fingerprint captured."));
   showLcdMomentary("FINGER DETECTED", "VERIFYING...");
   if (fingerprint.image2Tz() != FINGERPRINT_OK) {
     Serial.println(F("Fingerprint conversion failed."));
     showLcdMomentary("FINGERPRINT ERR", "TRY AGAIN");
+    rejectionReason = "Access denied: fingerprint could not be verified";
     return false;
   }
   if (fingerprint.fingerSearch() != FINGERPRINT_OK) {
     Serial.println(F("Fingerprint not recognized."));
     showLcdMomentary("ACCESS DENIED", "NOT REGISTERED");
+    rejectionReason = "Access denied: fingerprint not registered";
     return false;
   }
-  activeEmployeeId = "";
   activeEmployeeName = slotName(fingerprint.fingerID);
   if (activeEmployeeName.length() == 0) activeEmployeeName = "Unknown user";
-  if (!slotIsActive(fingerprint.fingerID)) return false;
-  if (lockMode == LockMode::GUEST && !guestAccessActive(time(nullptr))) return false;
-  if (lockMode == LockMode::ADMIN && !isAdminSlot(fingerprint.fingerID)) return false;
-  if (lockMode == LockMode::AUTHORIZED && !authorizedSlots[fingerprint.fingerID]) return false;
   activeEmployeeId = slotEmployeeId(fingerprint.fingerID);
+  if (!slotIsActive(fingerprint.fingerID)) {
+    rejectionReason = "Access denied: fingerprint is inactive";
+    return false;
+  }
+  if (lockMode == LockMode::GUEST && !guestAccessActive(time(nullptr))) {
+    rejectionReason = "Access denied: guest access is not active";
+    return false;
+  }
+  if (lockMode == LockMode::ADMIN && !isAdminSlot(fingerprint.fingerID)) {
+    rejectionReason = "Access denied: administrator fingerprint required";
+    return false;
+  }
+  if ((lockMode == LockMode::LOCK || lockMode == LockMode::AUTHORIZED)
+      && !authorizedSlots[fingerprint.fingerID]) {
+    rejectionReason = "Access denied: fingerprint is not authorized";
+    return false;
+  }
   return true;
 }
 
@@ -2669,16 +2693,21 @@ void monitorFingerprint() {
     showLcdMomentary("FINGERPRINT OK", hasTemplates ? "READY" : "NO TEMPLATES");
   }
   if (metadataRestorePending || millis() < cooldownUntil || !hasTemplates) return;
-  if (fingerprintMatch()) {
+  String rejectionReason;
+  if (fingerprintMatch(rejectionReason)) {
     cooldownUntil = millis() + 2500;
-    if (lockMode == LockMode::LOCK || !lockController.requestUnlock()) {
+    if (!lockController.requestUnlock()) {
       showLcdMomentary("ACCESS DENIED", "MODE BLOCKED");
-      queueNewEvent("fingerprint", "Access denied", activeEmployeeId, false);
+      queueNewEvent("fingerprint", "Access denied: unlock request failed", activeEmployeeId, false);
     } else {
       unlockStartedAt = millis();
       accessEventSent = false;
       showLcdMomentary("ACCESS GRANTED", fitLcdLine(activeEmployeeName));
     }
+  } else if (rejectionReason.length() > 0) {
+    cooldownUntil = millis() + 2500;
+    showLcdMomentary("ACCESS DENIED", "CHECK ACCESS LOG");
+    queueNewEvent("fingerprint", rejectionReason, activeEmployeeId, false);
   }
 }
 
@@ -2715,7 +2744,8 @@ void monitorLock() {
       lockController.requestLock();
     }
   }
-  if (lockController.state() == LockState::UNLOCKED && lockMode == LockMode::AUTHORIZED &&
+    if (lockController.state() == LockState::UNLOCKED &&
+      (lockMode == LockMode::LOCK || lockMode == LockMode::AUTHORIZED) &&
       millis() - unlockStartedAt >= DoorLockConfig::ACCESS_UNLOCK_HOLD_MS) {
     lockController.requestLock();
   }

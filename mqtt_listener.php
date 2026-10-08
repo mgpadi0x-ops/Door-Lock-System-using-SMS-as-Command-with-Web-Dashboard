@@ -352,19 +352,43 @@ function mqtt_publish_sms_policy(PDO $pdo, MqttClient $mqtt, string $prefix, str
 }
 
 function mqtt_handle_sms_command_event(PDO $pdo, string $deviceId, array $payload): void {
+    $sender = $payload['from_phone'] ?? null;
+    $accepted = !empty($payload['accepted']);
+    $reason = $payload['reason'] ?? null;
+    $command = $payload['command_raw'] ?? '';
     mqtt_insert_sms_event($pdo, [
         'event_id' => $payload['event_id'] ?? null,
-        'from_phone' => $payload['from_phone'] ?? null,
-        'command_raw' => $payload['command_raw'] ?? '',
-        'accepted' => !empty($payload['accepted']) ? 1 : 0,
-        'reason' => $payload['reason'] ?? null,
+        'from_phone' => $sender,
+        'command_raw' => $command,
+        'accepted' => $accepted ? 1 : 0,
+        'reason' => $reason,
         'device_id' => $deviceId,
         'device_timestamp' => $payload['device_timestamp'] ?? null,
         'source' => 'device',
         'actor_type' => 'sms',
-        'actor_id' => $payload['from_phone'] ?? null,
-        'actor_phone' => $payload['from_phone'] ?? null,
+        'actor_id' => $sender,
+        'actor_phone' => $sender,
     ]);
+
+    if (!$accepted) {
+        $detail = 'Rejected SMS';
+        if ($reason) $detail .= ': ' . $reason;
+        if ($command !== '') $detail .= '; command: ' . $command;
+        mqtt_insert_access_event($pdo, [
+            'event_id' => $payload['event_id'] ?? null,
+            'event_type' => 'sms_command',
+            'employee_id' => null,
+            'admin_phone' => null,
+            'mode' => null,
+            'detail' => $detail,
+            'device_id' => $deviceId,
+            'device_timestamp' => $payload['device_timestamp'] ?? null,
+            'source' => 'device',
+            'actor_type' => 'sms',
+            'actor_id' => $sender,
+            'actor_phone' => $sender,
+        ]);
+    }
 }
 
 function prune_expired_device_commands(PDO $pdo, ?string $deviceId = null): void {
