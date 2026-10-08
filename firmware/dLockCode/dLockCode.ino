@@ -115,7 +115,7 @@ LockController lockController;
 EventQueue eventQueue;
 WiFiClientSecure tlsClient;
 PubSubClient mqtt(tlsClient);
-StaticJsonDocument<2048> mqttCommandDocument;
+StaticJsonDocument<1536> mqttCommandDocument;
 uint8_t templateTransferBuffer[768];
 uint8_t templateCompareBuffer[768];
 
@@ -230,7 +230,6 @@ void monitorLock();
 bool fingerprintBackupTransportSecure();
 bool queueFingerprintRestoreRequest();
 bool backupNextFingerprintTemplate();
-bool hasPendingFingerprintTemplateBackups();
 bool restoreFingerprintTemplate(JsonObjectConst command);
 bool queueFingerprintRestoreResult(const String &transferId, const String &employeeId,
                                    uint16_t slot, bool success, const String &reason);
@@ -1364,9 +1363,8 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       Serial.print(ackEventId);
       Serial.print(F(" queue_removed="));
       Serial.println(removed ? F("yes") : F("no"));
-      if (ackEventId.length() > 0
-          && ackEventId == devicePreferences.getString("restore_event", "")) {
-        devicePreferences.putBool("restore_ack", true);
+      if (ackEventId == devicePreferences.getString("restore_event", "")) {
+        devicePreferences.remove("restore_event");
       }
       if (deferredRestoreTransferPending && ackEventId == deferredRestoreTransferId) {
         Serial.print(F("FP restore: deferred transfer drained: "));
@@ -1380,7 +1378,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   }
 
   mqttCommandDocument.clear();
-  StaticJsonDocument<2048> &document = mqttCommandDocument;
+  StaticJsonDocument<1536> &document = mqttCommandDocument;
   if (deserializeJson(document, body) != DeserializationError::Ok) return;
   const char *type = document["type"] | "";
   const String commandId = document["command_id"] | "";
@@ -1424,14 +1422,12 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     queueEvent(payload, ack["event_id"].as<String>(), true, true);
   };
   if (strcmp(type, "RESTORE_TEMPLATE") == 0) {
-    const String transferId = document["transfer_id"] | "";
-    if (transferId.length() == 0 || transferId != devicePreferences.getString("restore_event", "")) {
-      Serial.print(F("FP restore: ignoring stale template transfer=")); Serial.println(transferId);
-      return;
-    }
-    if (enrollmentInProgress || hasPendingFingerprintTemplateBackups()) {
+    if (enrollmentInProgress) {
       if (!deferredRestoreTransferPending) {
-        deferredRestoreTransferId = transferId;
+        deferredRestoreTransferId = document["transfer_id"] | "";
+        if (deferredRestoreTransferId.length() == 0) {
+          deferredRestoreTransferId = devicePreferences.getString("restore_event", "");
+        }
         deferredRestoreTransferPending = true;
         restoreCompletedCount = 0;
         restoreFailedCount = 0;
@@ -1447,6 +1443,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       Serial.println(document["fingerprint_slot"] | 0);
       return;
     }
+    const String transferId = document["transfer_id"] | "";
     const String employeeId = document["employee_id"] | "";
     const uint16_t slot = document["fingerprint_slot"] | 0;
     Serial.print(F("FP restore command received: slot=")); Serial.print(slot);
@@ -1463,14 +1460,12 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     return;
   }
   if (strcmp(type, "RESTORE_COMPLETE") == 0) {
-    const String transferId = document["transfer_id"] | "";
-    if (transferId.length() == 0 || transferId != devicePreferences.getString("restore_event", "")) {
-      Serial.print(F("FP restore: ignoring stale manifest transfer=")); Serial.println(transferId);
-      return;
-    }
-    if (enrollmentInProgress || hasPendingFingerprintTemplateBackups()) {
+    if (enrollmentInProgress) {
       if (!deferredRestoreTransferPending) {
-        deferredRestoreTransferId = transferId;
+        deferredRestoreTransferId = document["transfer_id"] | "";
+        if (deferredRestoreTransferId.length() == 0) {
+          deferredRestoreTransferId = devicePreferences.getString("restore_event", "");
+        }
         deferredRestoreTransferPending = true;
         restoreCompletedCount = 0;
         restoreFailedCount = 0;
@@ -1497,16 +1492,11 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       && restoreExpectedCount >= restoreRequiredMinCount) {
       metadataRestorePending = false;
       templateRestoreDeferred = false;
-      templateRestoreRequested = true;
       devicePreferences.remove("restore_pending");
-      devicePreferences.remove("restore_event");
-      devicePreferences.remove("restore_ack");
       showProductionNotice("USER RESTORE OK", String(restoreExpectedCount) + " TEMPLATES");
     } else {
       metadataRestorePending = true;
       templateRestoreRequested = false;
-      devicePreferences.remove("restore_event");
-      devicePreferences.remove("restore_ack");
       Serial.println(F("FP restore incomplete: fingerprint access remains blocked; retry scheduled"));
       showProductionNotice("RESTORE INCOMPLETE", "RECONNECT MQTT");
     }
@@ -1590,7 +1580,6 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
         fingerprintIds.remove(slotKey.c_str());
         fingerprintActive.remove(slotKey.c_str());
         devicePreferences.remove((String("allow_") + deleteSlot).c_str());
-        devicePreferences.remove((String("template_backup_") + deleteSlot).c_str());
         authorizedSlots[deleteSlot] = false;
         for (uint8_t adminIndex = 0; adminIndex < 3; adminIndex++) {
           const String adminKey = String("admin_slot_") + adminIndex;
@@ -1939,34 +1928,19 @@ void maintainMqtt() {
     return;
   }
   if (mqtt.connected()) {
-    mqtt.loop();
-    const bool localTemplateBackupsPending = hasPendingFingerprintTemplateBackups();
-    if (!localTemplateBackupsPending && metadataRestorePending && templateRestoreRequested
-        && devicePreferences.getBool("restore_ack", false)
+    if (metadataRestorePending && templateRestoreRequested
+        && devicePreferences.getString("restore_event", "").length() == 0
         && lastTemplateRestoreAttemptAt > 0
         && millis() - lastTemplateRestoreAttemptAt >= 120000UL) {
       Serial.println(F("FP restore completion timed out; retrying request"));
       templateRestoreRequested = false;
-      deferredRestoreTransferPending = false;
-      deferredRestoreTransferId = "";
-      devicePreferences.remove("restore_event");
-      devicePreferences.remove("restore_ack");
     }
-    if (!localTemplateBackupsPending && templateRestoreDeferred
-        && devicePreferences.getBool("restore_ack", false)) {
-      Serial.println(F("FP restore: local backups complete; requesting a fresh manifest"));
-      templateRestoreRequested = false;
-      deferredRestoreTransferPending = false;
-      deferredRestoreTransferId = "";
-      devicePreferences.remove("restore_event");
-      devicePreferences.remove("restore_ack");
-    }
-    if (!localTemplateBackupsPending && !templateRestoreRequested
-      && !enrollmentInProgress && !deferredRestoreTransferPending
+    if (!templateRestoreRequested && !enrollmentInProgress && !deferredRestoreTransferPending
       && fingerprintBackupTransportSecure()
       && (metadataRestorePending || !hasTemplates || templateRestoreDeferred)) {
       templateRestoreRequested = queueFingerprintRestoreRequest();
     }
+    mqtt.loop();
     publishQueuedEvents();
     backupNextFingerprintTemplate();
     return;
@@ -2195,7 +2169,7 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
     return false;
   }
   mqttCommandDocument.clear();
-  StaticJsonDocument<2048> &document = mqttCommandDocument;
+  StaticJsonDocument<1536> &document = mqttCommandDocument;
   const String eventId = newId("template");
   document["event_id"] = eventId;
   document["event_type"] = "fingerprint_template_backup";
@@ -2206,20 +2180,6 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
   document["role"] = role;
   document["active"] = active;
   document["template_format"] = 1;
-  uint8_t occupiedSlotBits[16] = {};
-  for (uint16_t occupiedSlot = 1; occupiedSlot < 128; occupiedSlot++) {
-    if (!fingerprintNames.isKey(String(occupiedSlot).c_str())) continue;
-    const uint16_t bitIndex = occupiedSlot - 1;
-    occupiedSlotBits[bitIndex / 8] |= (uint8_t)(1U << (bitIndex % 8));
-  }
-  static const char hexDigits[] = "0123456789abcdef";
-  char occupiedSlotBitmap[33];
-  for (size_t index = 0; index < sizeof(occupiedSlotBits); index++) {
-    occupiedSlotBitmap[index * 2] = hexDigits[occupiedSlotBits[index] >> 4];
-    occupiedSlotBitmap[index * 2 + 1] = hexDigits[occupiedSlotBits[index] & 0x0F];
-  }
-  occupiedSlotBitmap[32] = '\0';
-  document["occupied_slot_bitmap"] = occupiedSlotBitmap;
   document["template_data"] = encodeBase64(templateTransferBuffer, templateLength);
   String payload;
   const size_t payloadLength = measureJson(document);
@@ -2265,22 +2225,8 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
   return acknowledged;
 }
 
-bool hasPendingFingerprintTemplateBackups() {
-  for (uint16_t slot = 1; slot < 128; slot++) {
-    const String slotKey = String(slot);
-    if (!fingerprintNames.isKey(slotKey.c_str())
-        || devicePreferences.getBool((String("template_backup_") + slot).c_str(), false)) continue;
-    const String employeeId = slotEmployeeId(slot);
-    const String name = slotName(slot);
-    const String role = slotRole(slot);
-    if (employeeId.length() > 0 && name.length() > 0
-        && (role == "ADMIN" || role == "AUTHORIZED")) return true;
-  }
-  return false;
-}
-
 bool backupNextFingerprintTemplate() {
-  if (!mqtt.connected() || !fingerprintReady || enrollmentInProgress
+  if (!mqtt.connected() || !fingerprintReady || enrollmentInProgress || metadataRestorePending
       || !fingerprintBackupTransportSecure()
       || (lastTemplateBackupAttemptAt > 0 && millis() - lastTemplateBackupAttemptAt < 10000)) return false;
   for (uint16_t slot = 1; slot < 128; slot++) {
@@ -2307,13 +2253,9 @@ bool queueFingerprintRestoreRequest() {
     return false;
   }
   if (devicePreferences.getString("restore_event", "").length() > 0) {
-    if (!devicePreferences.getBool("restore_ack", false)) {
-      restoreRequiredMinCount = fingerprint.templateCount;
-      Serial.println(F("FP restore: resuming persisted restore request"));
-      return true;
-    }
-    devicePreferences.remove("restore_event");
-    devicePreferences.remove("restore_ack");
+    restoreRequiredMinCount = fingerprint.templateCount;
+    Serial.println(F("FP restore: resuming persisted restore request"));
+    return true;
   }
   if (!eventQueue.hasCapacity()) { Serial.println(F("FP restore deferred: event queue full")); return false; }
   if (lastTemplateRestoreAttemptAt > 0 && millis() - lastTemplateRestoreAttemptAt < 30000) return false;
@@ -2335,7 +2277,6 @@ bool queueFingerprintRestoreRequest() {
   }
   devicePreferences.putBool("restore_pending", true);
   devicePreferences.putString("restore_event", eventId.c_str());
-  devicePreferences.putBool("restore_ack", false);
   metadataRestorePending = true;
   showProductionNotice("RESTORING USERS", "WAIT FOR SYNC");
   lastTemplateRestoreAttemptAt = millis();
@@ -2589,7 +2530,6 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
       fingerprintIds.remove(slotKey.c_str());
       fingerprintActive.remove(slotKey.c_str());
       devicePreferences.remove((String("allow_") + cleanupSlot).c_str());
-      devicePreferences.remove((String("template_backup_") + cleanupSlot).c_str());
       authorizedSlots[cleanupSlot] = false;
     }
     if (adminSlotWriteAttempted) {
@@ -2621,7 +2561,6 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
         && fingerprintRoles.putString(slotKey.c_str(), role.c_str()) > 0
         && fingerprintIds.putString(slotKey.c_str(), employeeId.c_str()) > 0
         && fingerprintActive.putBool(slotKey.c_str(), true) > 0
-      && devicePreferences.putBool((String("template_backup_") + enrolledSlots[index]).c_str(), false) > 0
         && (!devicePreferences.getBool("allowlist_set", false)
           || devicePreferences.putBool((String("allow_") + enrolledSlots[index]).c_str(), true) > 0);
     if (!metadataSaved) {
