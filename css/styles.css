@@ -544,6 +544,36 @@ table { min-width: 620px; }
 th { padding: 11px 12px; color: #7190a8; border-bottom-color: var(--border-hairline); }
 td { padding: 12px; border-bottom-color: rgba(139,164,187,.13); }
 tbody tr:hover { background: rgba(69,184,232,.045); }
+.admin-editable {
+  width: 160px;
+  max-width: 100%;
+  padding: 7px 9px;
+  color: var(--text-primary);
+  background: #081729;
+  border: 1px solid #294761;
+  border-radius: 6px;
+}
+.admin-editable[readonly] { cursor: default; }
+.admin-editable:not([readonly]):focus { border-color: var(--accent-wire); outline: none; box-shadow: 0 0 0 3px rgba(69,184,232,.12); }
+.admin-actions { white-space: nowrap; }
+.icon-btn {
+  display: inline-grid;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  place-items: center;
+  vertical-align: middle;
+}
+.icon-btn[hidden] { display: none; }
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .badge { border-radius: 999px; padding: 4px 9px; }
 .field input, .field select, #accessTypeFilter {
   background: #081729; border-color: #294761; border-radius: 8px; padding: 10px 11px;

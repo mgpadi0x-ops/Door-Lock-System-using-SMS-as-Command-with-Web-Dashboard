@@ -590,31 +590,52 @@ async function loadAdmins() {
         : enrollmentStatus.replace('_', ' ');
       return `
       <tr>
-        <td><input class="admin-phone" value="${escapeHtml(a.phone)}" data-current-phone="${escapeHtml(a.phone)}" aria-label="Phone for ${escapeHtml(a.name || a.username || 'admin')}"></td>
-        <td>${escapeHtml(a.name || '—')}</td>
-        <td class="mono">${escapeHtml(a.username || '—')}</td>
+        <td><input class="admin-phone admin-editable" data-admin-field="phone" value="${escapeHtml(a.phone)}" aria-label="Phone for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
+        <td><input class="admin-name admin-editable" data-admin-field="name" value="${escapeHtml(a.name || '')}" aria-label="Name for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
+        <td><input class="admin-username admin-editable mono" data-admin-field="username" value="${escapeHtml(a.username || '')}" aria-label="Username for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
         <td class="mono">${escapeHtml(a.added_by || 'seed')}</td>
         <td>${escapeHtml(fingerprintStatus)}</td>
-        <td>
-          <button class="btn" data-action="save-phone" data-phone="${escapeHtml(a.phone)}">Save phone</button>
-          <button class="btn danger" data-action="remove" data-phone="${escapeHtml(a.phone)}">Remove</button>
+        <td class="admin-actions">
+          <button class="btn icon-btn" type="button" data-action="edit-admin" title="Modify admin details" aria-label="Modify admin details for ${escapeHtml(a.name || a.username || 'admin')}">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
+          </button>
+          <button class="btn icon-btn" type="button" data-action="save-admin" data-phone="${escapeHtml(a.phone)}" title="Save admin details" aria-label="Save admin details for ${escapeHtml(a.name || a.username || 'admin')}" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
+          </button>
+          <button class="btn danger icon-btn" type="button" data-action="remove" data-phone="${escapeHtml(a.phone)}" title="Delete admin" aria-label="Delete admin ${escapeHtml(a.name || a.username || 'admin')}">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+          </button>
         </td>
       </tr>
     `;
     }).join('');
 
-    document.querySelectorAll('#adminTableBody button[data-action="save-phone"]').forEach((btn) => {
+    document.querySelectorAll('#adminTableBody button[data-action="edit-admin"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = btn.closest('tr');
+        const phoneInput = row.querySelector('[data-admin-field="phone"]');
+        row.querySelectorAll('.admin-editable').forEach((input) => { input.readOnly = false; });
+        btn.hidden = true;
+        row.querySelector('[data-action="save-admin"]').hidden = false;
+        phoneInput.focus();
+        phoneInput.select();
+      });
+    });
+
+    document.querySelectorAll('#adminTableBody button[data-action="save-admin"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const row = btn.closest('tr');
         const currentPhone = btn.dataset.phone;
-        const phone = row.querySelector('.admin-phone').value.trim();
+        const phone = row.querySelector('[data-admin-field="phone"]').value.trim();
+        const name = row.querySelector('[data-admin-field="name"]').value.trim();
+        const username = row.querySelector('[data-admin-field="username"]').value.trim();
         try {
           const result = await apiFetch(`/admins/${encodeURIComponent(currentPhone)}`, {
             method: 'PATCH',
-            body: JSON.stringify({ phone }),
+            body: JSON.stringify({ phone, name, username }),
           });
           if (result.token) Auth.setToken(result.token);
-          loadAdmins();
+          await loadAdmins();
         } catch (err) {
           alert(err.message);
         }

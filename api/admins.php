@@ -57,7 +57,7 @@ function admins_create(array $authAdmin): void {
     json_response($stmt->fetch(), 201);
 }
 
-function admins_update_phone(string $currentPhone, array $authAdmin): void {
+function admins_update(string $currentPhone, array $authAdmin): void {
     $body = read_json_body();
     $newPhone = trim((string) ($body['phone'] ?? ''));
     if (!preg_match('/^\+[1-9][0-9]{7,14}$/D', $newPhone)) {
@@ -65,28 +65,58 @@ function admins_update_phone(string $currentPhone, array $authAdmin): void {
     }
 
     $pdo = get_db();
-    $stmt = $pdo->prepare('SELECT phone FROM admins WHERE phone = ?');
+    $stmt = $pdo->prepare('SELECT phone, name, username FROM admins WHERE phone = ?');
     $stmt->execute([$currentPhone]);
-    if (!$stmt->fetch()) {
+    $currentAdmin = $stmt->fetch();
+    if (!$currentAdmin) {
         json_response(['error' => 'Admin not found'], 404);
     }
+
+    if (array_key_exists('name', $body) && !is_string($body['name'])) {
+        json_response(['error' => 'name must be text'], 400);
+    }
+    if (array_key_exists('username', $body) && $body['username'] !== null && !is_string($body['username'])) {
+        json_response(['error' => 'username must be text or null'], 400);
+    }
+    $newName = array_key_exists('name', $body) ? trim($body['name']) : $currentAdmin['name'];
+    $newUsername = array_key_exists('username', $body)
+        ? (is_string($body['username']) ? trim($body['username']) : null)
+        : $currentAdmin['username'];
+    $newUsername = $newUsername === '' ? null : $newUsername;
+    if ($newName === '' || strlen($newName) > 40) {
+        json_response(['error' => 'name is required and must be no more than 40 characters'], 400);
+    }
+    if ($newUsername !== null && strlen($newUsername) > 255) {
+        json_response(['error' => 'username must be no more than 255 characters'], 400);
+    }
+    if ($newUsername !== null && $newUsername !== $currentAdmin['username']) {
+        $stmt = $pdo->prepare('SELECT phone FROM admins WHERE username = ? AND phone <> ?');
+        $stmt->execute([$newUsername, $currentPhone]);
+        if ($stmt->fetch()) {
+            json_response(['error' => 'An admin with that username already exists'], 409);
+        }
+    }
+
     if ($newPhone !== $currentPhone) {
         $stmt = $pdo->prepare('SELECT phone FROM admins WHERE phone = ?');
         $stmt->execute([$newPhone]);
         if ($stmt->fetch()) {
             json_response(['error' => 'An admin with that phone number already exists'], 409);
         }
-        $pdo->beginTransaction();
-        try {
-            $stmt = $pdo->prepare('UPDATE admins SET phone = ? WHERE phone = ?');
-            $stmt->execute([$newPhone, $currentPhone]);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $stmt = $pdo->prepare('UPDATE admins SET phone = ?, name = ?, username = ? WHERE phone = ?');
+        $stmt->execute([$newPhone, $newName, $newUsername, $currentPhone]);
+        if ($newPhone !== $currentPhone) {
             $stmt = $pdo->prepare('UPDATE admin_enrollment_requests SET admin_phone = ? WHERE admin_phone = ?');
             $stmt->execute([$newPhone, $currentPhone]);
-            $pdo->commit();
-        } catch (Throwable $e) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
-            throw $e;
         }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
     }
 
     $stmt = $pdo->prepare('SELECT phone, name, username, added_by, added_at, token_version, fingerprint_status, fingerprint_slots FROM admins WHERE phone = ?');
