@@ -542,15 +542,30 @@ async function loadAccessLog() {
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
         <td>${escapeHtml(String(r.event_type || 'unknown').replace('_', ' '))}</td>
-        <td class="mono">${escapeHtml(logActor(r))}</td>
+        <td class="mono">${escapeHtml(accessLogActor(r))}</td>
         <td>${escapeHtml(r.mode || '—')}</td>
-        <td class="text-muted ${accessLogDetailClass(r.detail)}">${escapeHtml(r.detail || '—')}</td>
+        <td class="text-muted ${accessLogDetailClass(r.detail)}">${escapeHtml(accessLogDetail(r))}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>
       </tr>
     `).join('') || `<tr><td colspan="6" class="text-muted">No events match this filter.</td></tr>`;
   } catch (err) {
     console.error('Access log load failed:', err);
   }
+}
+
+function accessLogActor(row) {
+  if (row.event_type === 'fingerprint' && /^access denied\b/i.test(String(row.detail || ''))) {
+    return 'Access Denied';
+  }
+  return row.actor_name || logActor(row);
+}
+
+function accessLogDetail(row) {
+  if (row.event_type !== 'fingerprint') return row.detail || '—';
+  const detail = String(row.detail || '');
+  if (/fingerprint could not be verified/i.test(detail)) return 'Fingerprint cannot be verified';
+  if (/fingerprint not registered|fingerprint is not authorized/i.test(detail)) return 'UNAUTHORIZED ACCESS';
+  return detail || '—';
 }
 
 function accessLogDetailClass(detail) {

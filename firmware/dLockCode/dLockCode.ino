@@ -2631,7 +2631,8 @@ bool fingerprintMatch(String &rejectionReason) {
   activeEmployeeName = slotName(fingerprint.fingerID);
   if (activeEmployeeName.length() == 0) activeEmployeeName = "Unknown user";
   activeEmployeeId = slotEmployeeId(fingerprint.fingerID);
-  if (metadataRestorePending) {
+  if (metadataRestorePending
+      && (activeEmployeeName == "Unknown user" || activeEmployeeId.length() == 0)) {
     rejectionReason = "Access denied: fingerprint records are still syncing";
     return false;
   }

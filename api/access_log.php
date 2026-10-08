@@ -17,8 +17,12 @@ function access_log_list(): void {
     $limit = min($limit, 500); // cap to avoid accidentally dumping the whole table
 
         $sql = 'SELECT access_log.*,
-                COALESCE(phone_admin.name, username_admin.name) AS admin_name
+            COALESCE(employee.name, fingerprint_admin.name, phone_admin.name, username_admin.name) AS actor_name
                 FROM access_log
+            LEFT JOIN employees AS employee ON employee.id = access_log.employee_id
+            LEFT JOIN admins AS fingerprint_admin
+                ON fingerprint_admin.fingerprint_employee_id = access_log.employee_id
+                AND fingerprint_admin.fingerprint_status = \'enrolled\'
                 LEFT JOIN admins AS phone_admin
                     ON phone_admin.phone = COALESCE(access_log.admin_phone, access_log.actor_phone)
                 LEFT JOIN admins AS username_admin ON username_admin.username = access_log.actor_id

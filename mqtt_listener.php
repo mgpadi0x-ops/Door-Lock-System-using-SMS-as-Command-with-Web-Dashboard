@@ -515,11 +515,26 @@ function complete_admin_fingerprint_enrollment(PDO $pdo, string $deviceId, array
 
     $pdo->beginTransaction();
     try {
-        $stmt = $pdo->prepare('SELECT phone, name, fingerprint_status, fingerprint_employee_id FROM admins WHERE fingerprint_employee_id=? FOR UPDATE');
+        $stmt = $pdo->prepare('SELECT phone, name, fingerprint_status, fingerprint_employee_id, fingerprint_slots FROM admins WHERE fingerprint_employee_id=? FOR UPDATE');
         $stmt->execute([$employeeId]);
         $admin = $stmt->fetch();
-        if (!$admin || !in_array($admin['fingerprint_status'], ['pending', 'failed'], true)
-            || strcasecmp(trim((string) $admin['name']), $name) !== 0) {
+        if (!$admin || strcasecmp(trim((string) $admin['name']), $name) !== 0) {
+            $pdo->rollBack();
+            return false;
+        }
+        $slots = array_values(array_unique(array_map('intval', $slots)));
+        $expectedSlots = $slots;
+        sort($expectedSlots);
+        if ($admin['fingerprint_status'] === 'enrolled') {
+            $existingSlots = json_decode((string) ($admin['fingerprint_slots'] ?? '[]'), true);
+            $existingSlots = is_array($existingSlots) ? array_values(array_unique(array_map('intval', $existingSlots))) : [];
+            sort($existingSlots);
+            $pdo->rollBack();
+            if ($existingSlots !== $expectedSlots) return false;
+            fingerprint_template_record_event($pdo, (string) ($payload['event_id'] ?? ''), $deviceId, 'admin_enrollment_success');
+            return true;
+        }
+        if (!in_array($admin['fingerprint_status'], ['pending', 'failed'], true)) {
             $pdo->rollBack();
             return false;
         }
@@ -530,6 +545,7 @@ function complete_admin_fingerprint_enrollment(PDO $pdo, string $deviceId, array
             WHERE device_id=? AND employee_id=? AND status IN ('approved','failed')");
         $stmt->execute([now_utc(), $deviceId, $employeeId]);
         $pdo->commit();
+        fingerprint_template_record_event($pdo, (string) ($payload['event_id'] ?? ''), $deviceId, 'admin_enrollment_success');
         return true;
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
