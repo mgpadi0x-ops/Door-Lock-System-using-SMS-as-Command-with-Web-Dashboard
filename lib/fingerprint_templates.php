@@ -53,6 +53,93 @@ function fingerprint_template_decrypt(array $row): string {
     return $template;
 }
 
+function fingerprint_template_replace_slot(array $slots, int $oldSlot, int $newSlot): array {
+    $updated = [];
+    $replaced = false;
+    foreach ($slots as $slot) {
+        if ((int) $slot === $oldSlot) {
+            $updated[] = $newSlot;
+            $replaced = true;
+        } else {
+            $updated[] = (int) $slot;
+        }
+    }
+    if (!$replaced) $updated[] = $newSlot;
+    return array_values(array_unique($updated));
+}
+
+function fingerprint_template_move_slot_references(PDO $pdo, string $employeeId, int $oldSlot, int $newSlot): void {
+    $stmt = $pdo->prepare('SELECT fingerprint_slot, fingerprint_slots FROM employees WHERE id=? FOR UPDATE');
+    $stmt->execute([$employeeId]);
+    $employee = $stmt->fetch();
+    if ($employee) {
+        $slots = json_decode((string) ($employee['fingerprint_slots'] ?? '[]'), true);
+        if (!is_array($slots)) $slots = [];
+        $primarySlot = (int) ($employee['fingerprint_slot'] ?? 0);
+        $updatedSlots = fingerprint_template_replace_slot($slots, $oldSlot, $newSlot);
+        $stmt = $pdo->prepare('UPDATE employees SET fingerprint_slot=?, fingerprint_slots=? WHERE id=?');
+        $stmt->execute([
+            $primarySlot === $oldSlot ? $newSlot : $primarySlot,
+            json_encode($updatedSlots, JSON_THROW_ON_ERROR),
+            $employeeId,
+        ]);
+    }
+
+    $stmt = $pdo->prepare('SELECT phone, fingerprint_slots FROM admins WHERE fingerprint_employee_id=? FOR UPDATE');
+    $stmt->execute([$employeeId]);
+    $admins = $stmt->fetchAll();
+    foreach ($admins as $admin) {
+        $slots = json_decode((string) ($admin['fingerprint_slots'] ?? '[]'), true);
+        if (!is_array($slots)) $slots = [];
+        $updatedSlots = fingerprint_template_replace_slot($slots, $oldSlot, $newSlot);
+        $stmt = $pdo->prepare('UPDATE admins SET fingerprint_slots=? WHERE phone=?');
+        $stmt->execute([json_encode($updatedSlots, JSON_THROW_ON_ERROR), $admin['phone']]);
+    }
+}
+
+function fingerprint_template_relocate_conflict(PDO $pdo, string $deviceId, array $row, string $occupiedBitmap): int {
+    if (!preg_match('/^[a-f0-9]{32}$/i', $occupiedBitmap)) {
+        throw new RuntimeException('Fingerprint slot conflict requires a valid occupied-slot bitmap from the device');
+    }
+
+    $occupiedBytes = hex2bin($occupiedBitmap);
+    $stmt = $pdo->prepare('SELECT fingerprint_slot FROM fingerprint_templates WHERE device_id=? FOR UPDATE');
+    $stmt->execute([$deviceId]);
+    $databaseSlots = array_fill_keys(array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)), true);
+    $newSlot = 0;
+    for ($candidate = 1; $candidate < 128; $candidate++) {
+        $bitIndex = $candidate - 1;
+        $isOccupiedOnDevice = (ord($occupiedBytes[intdiv($bitIndex, 8)]) & (1 << ($bitIndex % 8))) !== 0;
+        if (!$isOccupiedOnDevice && !isset($databaseSlots[$candidate])) {
+            $newSlot = $candidate;
+            break;
+        }
+    }
+    if ($newSlot === 0) {
+        throw new RuntimeException('No free fingerprint slot is available to preserve the existing template');
+    }
+
+    $oldSlot = (int) $row['fingerprint_slot'];
+    $employeeId = (string) $row['employee_id'];
+    $format = (int) $row['template_format'];
+    $template = fingerprint_template_decrypt($row);
+    $encrypted = fingerprint_template_encrypt($template, $deviceId, $newSlot, $employeeId, $format);
+    $stmt = $pdo->prepare('UPDATE fingerprint_templates
+        SET fingerprint_slot=?, template_ciphertext=?, nonce=?, auth_tag=?, updated_at=?
+        WHERE device_id=? AND fingerprint_slot=?');
+    $stmt->execute([
+        $newSlot,
+        $encrypted['ciphertext'],
+        $encrypted['nonce'],
+        $encrypted['tag'],
+        now_utc(),
+        $deviceId,
+        $oldSlot,
+    ]);
+    fingerprint_template_move_slot_references($pdo, $employeeId, $oldSlot, $newSlot);
+    return $newSlot;
+}
+
 function fingerprint_template_store(PDO $pdo, string $eventId, string $deviceId, array $payload): void {
     $slot = filter_var($payload['fingerprint_slot'] ?? null, FILTER_VALIDATE_INT);
     $employeeId = $payload['employee_id'] ?? null;
@@ -73,6 +160,18 @@ function fingerprint_template_store(PDO $pdo, string $eventId, string $deviceId,
     $now = now_utc();
     $pdo->beginTransaction();
     try {
+        $stmt = $pdo->prepare('SELECT * FROM fingerprint_templates WHERE device_id=? AND fingerprint_slot=? FOR UPDATE');
+        $stmt->execute([$deviceId, $slot]);
+        $existing = $stmt->fetch();
+        if ($existing && (string) $existing['employee_id'] !== $employeeId) {
+            fingerprint_template_relocate_conflict(
+                $pdo,
+                $deviceId,
+                $existing,
+                (string) ($payload['occupied_slot_bitmap'] ?? '')
+            );
+        }
+
         $stmt = $pdo->prepare(
             'INSERT INTO fingerprint_templates
                 (device_id,fingerprint_slot,employee_id,employee_name,employee_role,employee_active,template_format,template_sha256,template_ciphertext,nonce,auth_tag,created_at,updated_at)
