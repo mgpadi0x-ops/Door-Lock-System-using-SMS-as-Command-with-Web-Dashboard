@@ -546,7 +546,7 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         return;
     }
 
-    if (mqtt_event_exists($pdo, (string) $eventId)) {
+    if ($eventType !== 'fingerprint_restore_request' && mqtt_event_exists($pdo, (string) $eventId)) {
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
