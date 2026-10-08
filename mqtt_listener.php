@@ -506,11 +506,17 @@ function complete_admin_fingerprint_enrollment(PDO $pdo, string $deviceId, array
     $slot = filter_var($payload['fingerprint_slot'] ?? null, FILTER_VALIDATE_INT);
     $slots = $payload['fingerprint_slots'] ?? [];
     if (!is_array($slots) || count($slots) !== 3 || $slot === false || $slot < 1 || $slot >= 128
-        || $employeeId === '' || $name === '') return false;
+        || $employeeId === '' || $name === '') {
+        throw new RuntimeException('Admin enrollment payload is missing a valid employee ID, name, primary slot, or three fingerprint slots');
+    }
     $slots = array_values(array_unique(array_map('intval', $slots)));
-    if (count($slots) !== 3 || !in_array($slot, $slots, true)) return false;
+    if (count($slots) !== 3 || !in_array($slot, $slots, true)) {
+        throw new RuntimeException('Admin enrollment payload contains duplicate slots or does not include the primary slot');
+    }
     foreach ($slots as $fingerprintSlot) {
-        if ($fingerprintSlot < 1 || $fingerprintSlot >= 128) return false;
+        if ($fingerprintSlot < 1 || $fingerprintSlot >= 128) {
+            throw new RuntimeException('Admin enrollment payload contains an out-of-range fingerprint slot');
+        }
     }
 
     $pdo->beginTransaction();
@@ -520,7 +526,7 @@ function complete_admin_fingerprint_enrollment(PDO $pdo, string $deviceId, array
         $admin = $stmt->fetch();
         if (!$admin || strcasecmp(trim((string) $admin['name']), $name) !== 0) {
             $pdo->rollBack();
-            return false;
+            throw new RuntimeException('No dashboard admin matches the fingerprint enrollment employee ID and name');
         }
         $slots = array_values(array_unique(array_map('intval', $slots)));
         $expectedSlots = $slots;
@@ -530,13 +536,15 @@ function complete_admin_fingerprint_enrollment(PDO $pdo, string $deviceId, array
             $existingSlots = is_array($existingSlots) ? array_values(array_unique(array_map('intval', $existingSlots))) : [];
             sort($existingSlots);
             $pdo->rollBack();
-            if ($existingSlots !== $expectedSlots) return false;
+            if ($existingSlots !== $expectedSlots) {
+                throw new RuntimeException('Admin is already enrolled with a different set of fingerprint slots');
+            }
             fingerprint_template_record_event($pdo, (string) ($payload['event_id'] ?? ''), $deviceId, 'admin_enrollment_success');
             return true;
         }
         if (!in_array($admin['fingerprint_status'], ['pending', 'failed'], true)) {
             $pdo->rollBack();
-            return false;
+            throw new RuntimeException('Dashboard admin fingerprint status is not pending or failed');
         }
 
         $stmt = $pdo->prepare('UPDATE admins SET fingerprint_status=?, fingerprint_slots=?, fingerprint_enrolled_at=? WHERE phone=?');
@@ -756,7 +764,7 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
 
     if (in_array($eventType, ['enrollment_success', 'fingerprint_enrolled'], true)) {
         $employeeId = $payload['employee_id'] ?? $payload['emp_id'] ?? null;
-        $isAdminEnrollment = ($payload['role'] ?? '') === 'ADMIN' && !empty($payload['phone']);
+        $isAdminEnrollment = ($payload['role'] ?? '') === 'ADMIN';
         $completed = $employeeId && ($isAdminEnrollment
             ? complete_admin_fingerprint_enrollment($pdo, $deviceId, $payload)
             : complete_enrollment($pdo, (string) $employeeId, $payload));
