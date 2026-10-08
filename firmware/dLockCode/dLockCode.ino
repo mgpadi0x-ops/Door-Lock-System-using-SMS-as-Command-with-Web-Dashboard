@@ -214,7 +214,8 @@ String lastRenderedLine2;
 String fitLcdLine(String text);
 void showLcd(const String &line1, const String &line2 = "");
 void showLcdMomentary(const String &line1, const String &line2 = "");
-void showProductionNotice(const String &line1, const String &line2 = "", bool persistent = false);
+void showProductionNotice(const String &line1, const String &line2 = "", bool persistent = false,
+                          bool serialOutput = true);
 void showEnrollmentResult(bool success, const String &detail);
 void resumeIdleDisplay();
 void collectIdleStatusMessages(String messages[], uint8_t &count);
@@ -606,9 +607,7 @@ void pumpGsmSerial() {
 void sendGsmCommandAsync(const String &command) {
   gsmPendingResponse = "";
   while (gsmSerial.available()) gsmSerial.read();  // discard stale bytes only, no wait
-  if (DoorLockConfig::GSM_DEBUG_ENABLED) {
-    Serial.print(F("GSM > "));
-    Serial.println(command);
+  if (DoorLockConfig::GSM_DEBUG_ENABLED) {  
   }
   gsmSerial.println(command);
   gsmStepDeadline = millis() + DoorLockConfig::GSM_COMMAND_TIMEOUT_MS;
@@ -629,8 +628,6 @@ void maintainSmsSend() {
   if (!smsSendActive) return;
   const uint32_t now = millis();
   if (smsSendStep == 0) {
-    Serial.print(F("GSM > AT+CMGS to "));
-    Serial.println(smsSendPhone);
     gsmPendingResponse = "";
     gsmSerial.print(F("AT+CMGS=\""));
     gsmSerial.print(smsSendPhone);
@@ -878,8 +875,7 @@ void maintainGsm() {
     case GsmStep::WAIT_AT:
       if (gsmPendingResponse.indexOf("OK") >= 0) { gsmStep = GsmStep::SEND_CPIN; return; }
       if (now >= gsmStepDeadline) {
-        Serial.println(F("GSM: no response to AT. Check power, TX/RX pins, and baud rate."));
-        showProductionNotice("GSM OFFLINE", "NO AT RESPONSE");
+        showProductionNotice("GSM OFFLINE", "NO AT RESPONSE", false, false);
         gsmStep = GsmStep::RETRY_WAIT;
       }
       return;
@@ -1041,14 +1037,16 @@ void clearDeviceWorkflow() {
   setDeviceWorkflow(DeviceWorkflow::IDLE);
 }
 
-void showProductionNotice(const String &line1, const String &line2, bool persistent) {
-  Serial.print(F("PROD: "));
-  Serial.print(line1);
-  if (line2.length() > 0) {
-    Serial.print(F(" | "));
-    Serial.println(line2);
-  } else {
-    Serial.println();
+void showProductionNotice(const String &line1, const String &line2, bool persistent, bool serialOutput) {
+  if (serialOutput) {
+    Serial.print(F("PROD: "));
+    Serial.print(line1);
+    if (line2.length() > 0) {
+      Serial.print(F(" | "));
+      Serial.println(line2);
+    } else {
+      Serial.println();
+    }
   }
   if (persistent) {
     if (deviceWorkflow == DeviceWorkflow::ENROLLING || deviceWorkflow == DeviceWorkflow::COMMAND_PENDING) {
@@ -2674,7 +2672,6 @@ void monitorFingerprint() {
     lastFingerprintProbeAt = millis();
     fingerprintReady = fingerprint.verifyPassword();
     if (!fingerprintReady) {
-      Serial.println(F("Fingerprint probe failed."));
       showLcdMomentary("FINGERPRINT OFF", "CHECK WIRING");
       return;
     }
