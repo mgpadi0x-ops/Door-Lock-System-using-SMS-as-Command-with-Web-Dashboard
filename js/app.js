@@ -588,13 +588,18 @@ async function loadAdmins() {
       const fingerprintStatus = enrollmentStatus === 'enrolled' && slots.length > 0
         ? `Enrolled · slots ${slots.join(', ')}`
         : enrollmentStatus.replace('_', ' ');
+      const fingerprintBadgeClass = {
+        enrolled: 'ok',
+        pending: 'pending',
+        failed: 'bad',
+      }[enrollmentStatus] || 'neutral';
       return `
       <tr>
         <td><input class="admin-phone admin-editable" data-admin-field="phone" value="${escapeHtml(a.phone)}" aria-label="Phone for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
         <td><input class="admin-name admin-editable" data-admin-field="name" value="${escapeHtml(a.name || '')}" aria-label="Name for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
         <td><input class="admin-username admin-editable mono" data-admin-field="username" value="${escapeHtml(a.username || '')}" aria-label="Username for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
         <td class="mono">${escapeHtml(a.added_by || 'seed')}</td>
-        <td>${escapeHtml(fingerprintStatus)}</td>
+        <td><span class="badge ${fingerprintBadgeClass}">${escapeHtml(fingerprintStatus)}</span></td>
         <td class="admin-actions">
           <button class="btn icon-btn" type="button" data-action="edit-admin" title="Modify admin details" aria-label="Modify admin details for ${escapeHtml(a.name || a.username || 'admin')}">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
@@ -614,7 +619,10 @@ async function loadAdmins() {
       btn.addEventListener('click', () => {
         const row = btn.closest('tr');
         const phoneInput = row.querySelector('[data-admin-field="phone"]');
-        row.querySelectorAll('.admin-editable').forEach((input) => { input.readOnly = false; });
+        row.querySelectorAll('.admin-editable').forEach((input) => {
+          input.readOnly = false;
+          input.classList.add('is-editing');
+        });
         btn.hidden = true;
         row.querySelector('[data-action="save-admin"]').hidden = false;
         phoneInput.focus();

@@ -271,6 +271,7 @@ tr:last-child td { border-bottom: none; }
 .badge.ok { background: rgba(52, 199, 123, 0.15); color: var(--signal-green); }
 .badge.bad { background: rgba(229, 72, 77, 0.15); color: var(--signal-red); }
 .badge.pending { background: rgba(232, 163, 61, 0.15); color: var(--signal-amber); }
+.badge.neutral { background: rgba(139, 164, 187, 0.12); color: var(--text-muted); }
 
 /* ---------- Forms ---------- */
 
@@ -549,23 +550,28 @@ tbody tr:hover { background: rgba(69,184,232,.045); }
   max-width: 100%;
   padding: 7px 9px;
   color: var(--text-primary);
-  background: #081729;
-  border: 1px solid #294761;
+  background: transparent;
+  border: 1px solid transparent;
   border-radius: 6px;
 }
 .admin-editable[readonly] { cursor: default; }
-.admin-editable:not([readonly]):focus { border-color: var(--accent-wire); outline: none; box-shadow: 0 0 0 3px rgba(69,184,232,.12); }
+.admin-editable.is-editing { background: #081729; border-color: #294761; }
+.admin-editable.is-editing:focus { border-color: var(--accent-wire); outline: none; box-shadow: 0 0 0 3px rgba(69,184,232,.12); }
 .admin-actions { white-space: nowrap; }
 .icon-btn {
-  display: inline-grid;
+  display: inline-flex;
   width: 36px;
   height: 36px;
   padding: 0;
-  place-items: center;
+  align-items: center;
+  justify-content: center;
   vertical-align: middle;
+  line-height: 1;
 }
 .icon-btn[hidden] { display: none; }
 .icon-btn svg {
+  display: block;
+  flex: 0 0 16px;
   width: 16px;
   height: 16px;
   fill: none;

@@ -113,7 +113,8 @@ auto-detect their own base path from the URL.
   `migrations/002_fingerprint_template_backup.sql` and
   `migrations/003_admin_fingerprint_enrollment.sql` and
   `migrations/004_access_log_actor_fields.sql` and
-  `migrations/005_device_command_timeout_status.sql`.
+  `migrations/005_device_command_timeout_status.sql` and
+  `migrations/006_audit_source_fields.sql`.
 
 ## 5. Configure `.env`
 
