@@ -126,6 +126,8 @@ bool hasTemplates = false;
 bool enrollmentInProgress = false;
 bool templateRestoreRequested = false;
 bool templateRestoreDeferred = false;
+bool deferredRestoreTransferPending = false;
+String deferredRestoreTransferId;
 bool metadataRestorePending = false;
 String pendingTemplateBackupEventId;
 bool pendingTemplateBackupAcknowledged = false;
@@ -213,6 +215,7 @@ String fitLcdLine(String text);
 void showLcd(const String &line1, const String &line2 = "");
 void showLcdMomentary(const String &line1, const String &line2 = "");
 void showProductionNotice(const String &line1, const String &line2 = "", bool persistent = false);
+void showEnrollmentResult(bool success, const String &detail);
 void resumeIdleDisplay();
 void collectIdleStatusMessages(String messages[], uint8_t &count);
 void updateIdleDisplay();
@@ -815,7 +818,6 @@ void handleSms(const String &sender, String command) {
       }
       uint16_t slot = 0;
       const bool success = enrollFingerprint(name, role, employeeId, slot);
-      showLcdMomentary(success ? "ENROLLMENT OK" : "ENROLLMENT FAILED", success ? name : "CHECK SENSOR");
       const String eventId = newId("enroll");
             const bool resultQueued = queueEvent(eventPayload(eventId, success ? "enrollment_success" : "enrollment_failed",
               success ? "Fingerprint enrolled" : "Fingerprint enrollment failed",
@@ -826,6 +828,7 @@ void handleSms(const String &sender, String command) {
           : (success ? "Fingerprint enrollment accepted" : "Fingerprint enrollment failed");
             queueSmsEvent(sender, command, success, smsReason);
       publishStatus();
+          showEnrollmentResult(success, success ? name : "CHECK SENSOR");
     }
   } else if (normalized.startsWith("SETWIFI ")) {
     const int divider = command.indexOf('|');
@@ -1364,7 +1367,13 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       Serial.println(removed ? F("yes") : F("no"));
       if (ackEventId == devicePreferences.getString("restore_event", "")) {
         devicePreferences.remove("restore_event");
-          if (metadataRestorePending) templateRestoreRequested = false;
+        if (metadataRestorePending) templateRestoreRequested = false;
+      }
+      if (deferredRestoreTransferPending && ackEventId == deferredRestoreTransferId) {
+        Serial.print(F("FP restore: deferred transfer drained: "));
+        Serial.println(ackEventId);
+        deferredRestoreTransferPending = false;
+        deferredRestoreTransferId = "";
       }
     }
     publishStatus();
@@ -1417,8 +1426,24 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   };
   if (strcmp(type, "RESTORE_TEMPLATE") == 0) {
     if (enrollmentInProgress) {
+      if (!deferredRestoreTransferPending) {
+        deferredRestoreTransferId = document["transfer_id"] | "";
+        if (deferredRestoreTransferId.length() == 0) {
+          deferredRestoreTransferId = devicePreferences.getString("restore_event", "");
+        }
+        deferredRestoreTransferPending = true;
+        restoreCompletedCount = 0;
+        restoreFailedCount = 0;
+      }
       templateRestoreDeferred = true;
       templateRestoreRequested = false;
+      Serial.print(F("FP restore: deferring transfer during enrollment: "));
+      Serial.println(deferredRestoreTransferId);
+      return;
+    }
+    if (deferredRestoreTransferPending) {
+      Serial.print(F("FP restore: ignoring deferred transfer slot until request ACK: "));
+      Serial.println(document["fingerprint_slot"] | 0);
       return;
     }
     const String transferId = document["transfer_id"] | "";
@@ -1439,8 +1464,26 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   }
   if (strcmp(type, "RESTORE_COMPLETE") == 0) {
     if (enrollmentInProgress) {
+      if (!deferredRestoreTransferPending) {
+        deferredRestoreTransferId = document["transfer_id"] | "";
+        if (deferredRestoreTransferId.length() == 0) {
+          deferredRestoreTransferId = devicePreferences.getString("restore_event", "");
+        }
+        deferredRestoreTransferPending = true;
+        restoreCompletedCount = 0;
+        restoreFailedCount = 0;
+      }
       templateRestoreDeferred = true;
       templateRestoreRequested = false;
+      Serial.print(F("FP restore: deferring completion during enrollment: "));
+      Serial.println(deferredRestoreTransferId);
+      return;
+    }
+    if (deferredRestoreTransferPending) {
+      Serial.print(F("FP restore: ignoring stale completion until request ACK: "));
+      Serial.println(deferredRestoreTransferId);
+      restoreCompletedCount = 0;
+      restoreFailedCount = 0;
       return;
     }
     restoreExpectedCount = document["template_count"] | 0;
@@ -1827,11 +1870,6 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     uint16_t slot = 0;
     const bool success = enrollFingerprint(name, role, employeeId, slot);
     enrollmentInProgress = false;
-    if (success) {
-      setDeviceWorkflow(DeviceWorkflow::COMMAND_PENDING, "ENROLLMENT OK", name);
-    } else {
-      setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT, "ENROLLMENT FAILED", "CHECK SENSOR");
-    }
     const bool resultQueued = queueNewEvent(success ? "enrollment_success" : "enrollment_failed",
                   success ? "Fingerprint enrolled" : "Fingerprint enrollment failed", employeeId, success);
     if (success && !resultQueued) showProductionNotice("SYNC FAILED", "ENROLL SAVED LOCALLY");
@@ -1839,7 +1877,7 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
                success ? (resultQueued ? "Enrollment complete" : "Enrollment saved locally; sync result was not persisted")
                    : "Enrollment failed");
     publishStatus();
-    clearDeviceWorkflow();
+        showEnrollmentResult(success, success ? name : "CHECK SENSOR");
   } else if (strcmp(type, "MODE") == 0 || strcmp(type, "SET_MODE") == 0) {
     LockMode requestedMode;
     String mode = document["mode"] | "AUTHORIZED";
@@ -1893,7 +1931,8 @@ void maintainMqtt() {
     return;
   }
   if (mqtt.connected()) {
-    if (!templateRestoreRequested && !enrollmentInProgress && fingerprintBackupTransportSecure()
+    if (!templateRestoreRequested && !enrollmentInProgress && !deferredRestoreTransferPending
+      && fingerprintBackupTransportSecure()
       && (metadataRestorePending || !hasTemplates || templateRestoreDeferred)) {
       templateRestoreRequested = queueFingerprintRestoreRequest();
     }
@@ -2391,6 +2430,19 @@ void serviceDuringEnrollment() {
   monitorLock();
 }
 
+void showEnrollmentResult(bool success, const String &detail) {
+  setDeviceWorkflow(DeviceWorkflow::SYSTEM_ALERT,
+                    success ? "ENROLLMENT OK" : "ENROLLMENT FAILED", detail);
+  const uint32_t started = millis();
+  while (millis() - started < 2500) {
+    monitorLock();
+    maintainGsm();
+    maintainWifi();
+    delay(20);
+  }
+  clearDeviceWorkflow();
+}
+
 bool enrollOneFingerprint(uint16_t slot) {
   setDeviceWorkflow(DeviceWorkflow::ENROLLING, "ENROLL", "PLACE FINGER");
   uint32_t started = millis();
@@ -2398,7 +2450,15 @@ bool enrollOneFingerprint(uint16_t slot) {
     serviceDuringEnrollment();
     delay(80);
   }
-  if (millis() - started >= 30000 || fingerprint.image2Tz(1) != FINGERPRINT_OK) return false;
+  if (millis() - started >= 30000) {
+    Serial.println(F("Enrollment failed: timed out waiting for first fingerprint capture."));
+    return false;
+  }
+  uint8_t status = fingerprint.image2Tz(1);
+  if (status != FINGERPRINT_OK) {
+    Serial.print(F("Enrollment failed: first image conversion status=0x")); Serial.println(status, HEX);
+    return false;
+  }
   setDeviceWorkflow(DeviceWorkflow::ENROLLING, "REMOVE FINGER", "WAIT");
   started = millis();
   while (millis() - started < 10000) {
@@ -2417,13 +2477,31 @@ bool enrollOneFingerprint(uint16_t slot) {
     serviceDuringEnrollment();
     delay(80);
   }
-  if (millis() - started >= 30000 || fingerprint.image2Tz(2) != FINGERPRINT_OK ||
-      fingerprint.createModel() != FINGERPRINT_OK || fingerprint.storeModel(slot) != FINGERPRINT_OK) return false;
+  if (millis() - started >= 30000) {
+    Serial.println(F("Enrollment failed: timed out waiting for second fingerprint capture."));
+    return false;
+  }
+  status = fingerprint.image2Tz(2);
+  if (status != FINGERPRINT_OK) {
+    Serial.print(F("Enrollment failed: second image conversion status=0x")); Serial.println(status, HEX);
+    return false;
+  }
+  status = fingerprint.createModel();
+  if (status != FINGERPRINT_OK) {
+    Serial.print(F("Enrollment failed: fingerprint model creation status=0x")); Serial.println(status, HEX);
+    return false;
+  }
+  status = fingerprint.storeModel(slot);
+  if (status != FINGERPRINT_OK) {
+    Serial.print(F("Enrollment failed: sensor store status=0x")); Serial.println(status, HEX);
+    return false;
+  }
   return true;
 }
 
 bool enrollFingerprint(const String &name, const String &role, const String &employeeId, uint16_t &slot) {
   if (!fingerprintBackupTransportSecure()) {
+    Serial.println(F("Enrollment failed: secure MQTT backup transport is unavailable."));
     showProductionNotice("BACKUP REQUIRED", "SET MQTT CA CERT");
     return false;
   }
@@ -2471,6 +2549,10 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
   for (uint8_t index = 0; index < 3; index++) {
     enrolledSlots[index] = findFreeSlot();
     if (enrolledSlots[index] == 0 || !enrollOneFingerprint(enrolledSlots[index])) {
+      Serial.print(enrolledSlots[index] == 0
+        ? F("Enrollment rollback: no free fingerprint slot for scan ")
+        : F("Enrollment rollback: sensor enrollment failed for slot "));
+      Serial.println(index + 1);
       rollbackEnrollment(index + (enrolledSlots[index] > 0 ? 1 : 0));
       enrollmentInProgress = false;
       clearDeviceWorkflow();
@@ -2484,6 +2566,8 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
         && (!devicePreferences.getBool("allowlist_set", false)
           || devicePreferences.putBool((String("allow_") + enrolledSlots[index]).c_str(), true) > 0);
     if (!metadataSaved) {
+          Serial.print(F("Enrollment rollback: could not save local metadata for slot="));
+          Serial.println(enrolledSlots[index]);
       rollbackEnrollment(index + 1);
       enrollmentInProgress = false;
       clearDeviceWorkflow();
@@ -2491,6 +2575,11 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
     }
     authorizedSlots[enrolledSlots[index]] = true;
     setDeviceWorkflow(DeviceWorkflow::ENROLLING, "FINGER SAVED", String(index + 1) + "/3 NEXT");
+    const uint32_t progressShownAt = millis();
+    while (millis() - progressShownAt < 1200) {
+      serviceDuringEnrollment();
+      delay(20);
+    }
   }
   slot = enrolledSlots[0];
   if (role == "ADMIN" && adminSlot() == 0) {
@@ -2501,6 +2590,7 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
                         && adminSlotsSaved;
     }
     if (!adminSlotsSaved) {
+      Serial.println(F("Enrollment rollback: could not save admin fingerprint slot mapping."));
       devicePreferences.remove("admin_slot");
       for (uint8_t index = 0; index < 3; index++) devicePreferences.remove((String("admin_slot_") + index).c_str());
       rollbackEnrollment(3);
@@ -2511,6 +2601,8 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
   }
   for (uint8_t index = 0; index < 3; index++) {
     if (!queueFingerprintTemplateBackup(enrolledSlots[index], name, role, employeeId)) {
+      Serial.print(F("Enrollment rollback: database backup was not acknowledged for slot="));
+      Serial.println(enrolledSlots[index]);
       rollbackEnrollment(3);
       enrollmentInProgress = false;
       clearDeviceWorkflow();
