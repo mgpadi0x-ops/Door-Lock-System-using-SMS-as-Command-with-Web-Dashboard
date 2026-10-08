@@ -41,7 +41,6 @@ if (!function_exists('now_utc')) {
 
 function worker_log(string $level, string $event, array $context = []): void {
     $entry = [
-        'timestamp' => gmdate('c'),
         'level' => $level,
         'service' => 'mqtt-worker',
         'event' => $event,
@@ -900,12 +899,25 @@ while (true) {
                 } catch (\Throwable $e) {
                     reset_db_connection();
                     $pdo = null;
-                    worker_log('error', 'device_event_processing_failed', [
+                    $failureContext = [
                         'device_id' => $deviceId,
                         'event_type' => $evt['event_type'] ?? 'unknown',
                         'event_id' => $evt['event_id'] ?? null,
+                        'exception' => get_class($e),
                         'error' => $e->getMessage(),
-                    ]);
+                    ];
+                    if (in_array($evt['event_type'] ?? '', ['enrollment_success', 'fingerprint_enrolled', 'enrollment_failed'], true)) {
+                        $slots = $evt['fingerprint_slots'] ?? null;
+                        $failureContext['enrollment'] = [
+                            'role' => $evt['role'] ?? null,
+                            'has_employee_id' => !empty($evt['employee_id'] ?? $evt['emp_id'] ?? null),
+                            'has_name' => !empty($evt['name']),
+                            'has_phone' => !empty($evt['phone']),
+                            'primary_slot' => $evt['fingerprint_slot'] ?? null,
+                            'slot_count' => is_array($slots) ? count($slots) : null,
+                        ];
+                    }
+                    worker_log('error', 'device_event_processing_failed', $failureContext);
                 }
             }
         }, 1);
