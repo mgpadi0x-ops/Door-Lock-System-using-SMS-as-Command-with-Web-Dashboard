@@ -1367,7 +1367,6 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
       Serial.println(removed ? F("yes") : F("no"));
       if (ackEventId == devicePreferences.getString("restore_event", "")) {
         devicePreferences.remove("restore_event");
-        if (metadataRestorePending) templateRestoreRequested = false;
       }
       if (deferredRestoreTransferPending && ackEventId == deferredRestoreTransferId) {
         Serial.print(F("FP restore: deferred transfer drained: "));
@@ -1924,7 +1923,6 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
 
 void maintainMqtt() {
   if (WiFi.status() != WL_CONNECTED) {
-    templateRestoreRequested = false;
     return;
   }
   if (strlen(DoorLockConfig::MQTT_HOST) == 0) {
@@ -1932,6 +1930,13 @@ void maintainMqtt() {
     return;
   }
   if (mqtt.connected()) {
+    if (metadataRestorePending && templateRestoreRequested
+        && devicePreferences.getString("restore_event", "").length() == 0
+        && lastTemplateRestoreAttemptAt > 0
+        && millis() - lastTemplateRestoreAttemptAt >= 120000UL) {
+      Serial.println(F("FP restore completion timed out; retrying request"));
+      templateRestoreRequested = false;
+    }
     if (!templateRestoreRequested && !enrollmentInProgress && !deferredRestoreTransferPending
       && fingerprintBackupTransportSecure()
       && (metadataRestorePending || !hasTemplates || templateRestoreDeferred)) {
@@ -1942,7 +1947,6 @@ void maintainMqtt() {
     backupNextFingerprintTemplate();
     return;
   }
-  templateRestoreRequested = false;
   static bool waitingForTime = false;
   if (time(nullptr) < 1700000000) {
     if (!waitingForTime) Serial.println(F("MQTT: waiting for system time before TLS verification."));
