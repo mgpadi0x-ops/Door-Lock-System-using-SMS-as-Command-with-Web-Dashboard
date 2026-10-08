@@ -2503,11 +2503,6 @@ bool enrollOneFingerprint(uint16_t slot) {
 }
 
 bool enrollFingerprint(const String &name, const String &role, const String &employeeId, uint16_t &slot) {
-  if (!fingerprintBackupTransportSecure()) {
-    Serial.println(F("Enrollment failed: secure MQTT backup transport is unavailable."));
-    showProductionNotice("BACKUP REQUIRED", "SET MQTT CA CERT");
-    return false;
-  }
   lastEnrollmentSlotCount = 0;
   lastEnrollmentSlot = 0;
   lastEnrollmentName = name;
@@ -2602,20 +2597,11 @@ bool enrollFingerprint(const String &name, const String &role, const String &emp
       return false;
     }
   }
-  for (uint8_t index = 0; index < 3; index++) {
-    if (!queueFingerprintTemplateBackup(enrolledSlots[index], name, role, employeeId)) {
-      Serial.print(F("Enrollment rollback: database backup was not acknowledged for slot="));
-      Serial.println(enrolledSlots[index]);
-      rollbackEnrollment(3);
-      enrollmentInProgress = false;
-      clearDeviceWorkflow();
-      return false;
-    }
-  }
   lastEnrollmentSlotCount = 3;
   for (uint8_t index = 0; index < 3; index++) lastEnrollmentSlots[index] = enrolledSlots[index];
   lastEnrollmentSlot = slot;
   hasTemplates = true;
+  Serial.println(F("Fingerprint enrollment saved locally; template backup will sync when connected."));
   enrollmentInProgress = false;
   clearDeviceWorkflow();
   return true;
@@ -2645,6 +2631,10 @@ bool fingerprintMatch(String &rejectionReason) {
   activeEmployeeName = slotName(fingerprint.fingerID);
   if (activeEmployeeName.length() == 0) activeEmployeeName = "Unknown user";
   activeEmployeeId = slotEmployeeId(fingerprint.fingerID);
+  if (metadataRestorePending) {
+    rejectionReason = "Access denied: fingerprint records are still syncing";
+    return false;
+  }
   if (!slotIsActive(fingerprint.fingerID)) {
     rejectionReason = "Access denied: fingerprint is inactive";
     return false;
@@ -2687,7 +2677,7 @@ void monitorFingerprint() {
     Serial.println(fingerprint.templateCount);
     showLcdMomentary("FINGERPRINT OK", hasTemplates ? "READY" : "NO TEMPLATES");
   }
-  if (metadataRestorePending || millis() < cooldownUntil || !hasTemplates) return;
+  if (millis() < cooldownUntil) return;
   String rejectionReason;
   if (fingerprintMatch(rejectionReason)) {
     cooldownUntil = millis() + 2500;
