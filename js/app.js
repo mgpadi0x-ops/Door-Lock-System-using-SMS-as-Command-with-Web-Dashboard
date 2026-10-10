@@ -7,6 +7,8 @@
 
 let viewPollTimer = null;
 let activeDeviceId = null;
+let confirmationResolver = null;
+let confirmationReturnFocus = null;
 
 // ============================================================
 // Bootstrapping
@@ -20,6 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   wireLoginForms();
   wireNav();
+  wireActionConfirmation();
   wireOverview();
   wireUsers();
   wireModeAndGuest();
@@ -56,6 +59,39 @@ function showLogoutConfirmation() {
 
 function hideLogoutConfirmation() {
   document.getElementById('logoutModal').classList.add('hidden');
+}
+
+function wireActionConfirmation() {
+  const modal = document.getElementById('actionConfirmModal');
+  document.getElementById('cancelActionConfirmBtn').addEventListener('click', () => resolveConfirmation(false));
+  document.getElementById('acceptActionConfirmBtn').addEventListener('click', () => resolveConfirmation(true));
+  modal.addEventListener('click', (event) => {
+    if (event.target === modal) resolveConfirmation(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !modal.classList.contains('hidden')) resolveConfirmation(false);
+  });
+}
+
+function confirmAction(title, message, confirmLabel = 'Confirm') {
+  if (confirmationResolver) resolveConfirmation(false);
+  document.getElementById('actionConfirmTitle').textContent = title;
+  document.getElementById('actionConfirmMessage').textContent = message;
+  document.getElementById('acceptActionConfirmBtn').textContent = confirmLabel;
+  confirmationReturnFocus = document.activeElement;
+  document.getElementById('actionConfirmModal').classList.remove('hidden');
+  document.getElementById('cancelActionConfirmBtn').focus();
+  return new Promise((resolve) => { confirmationResolver = resolve; });
+}
+
+function resolveConfirmation(confirmed) {
+  if (!confirmationResolver) return;
+  document.getElementById('actionConfirmModal').classList.add('hidden');
+  const resolve = confirmationResolver;
+  confirmationResolver = null;
+  if (confirmationReturnFocus && confirmationReturnFocus.isConnected) confirmationReturnFocus.focus();
+  confirmationReturnFocus = null;
+  resolve(confirmed);
 }
 
 // ============================================================
@@ -123,6 +159,10 @@ function wireNav() {
   document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
+  document.addEventListener('click', (event) => {
+    const retry = event.target.closest('[data-retry-view]');
+    if (retry) switchView(retry.dataset.retryView);
+  });
 }
 
 function switchView(name) {
@@ -161,7 +201,7 @@ function wireOverview() {
   document.querySelectorAll('#view-overview button[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (btn.dataset.mode === 'GUEST') {
-        switchView('mode');
+        focusGuestSetup();
         return;
       }
       sendModeCommand(btn.dataset.mode, btn.dataset.mode === 'AUTHORIZED' ? selectedAuthorizedSlots() : {});
@@ -179,12 +219,14 @@ async function loadOverview() {
     renderDeviceCards(devices);
     renderLogTail('overviewLogTail', log);
     renderSyncPill(devices);
+    clearAppFeedback('overview');
   } catch (err) {
     console.error('Overview load failed:', err);
     const pill = document.getElementById('syncPill');
     pill.innerHTML = '<span class="pill-dot dot-offline"></span> sync unavailable';
     document.getElementById('deviceCards').innerHTML =
       '<div class="panel empty-state"><strong>Unable to load device status</strong><span>Check the connection and try again.</span></div>';
+    setAppFeedback(`Unable to refresh overview: ${err.message}`, 'error', 'overview', true);
   }
 }
 
@@ -286,16 +328,24 @@ function wireUsers() {
 }
 
 async function loadEmployees() {
+  setTableLoading('employeeTableBody', 6);
   try {
     const employees = await apiFetch('/employees');
+    clearAppFeedback('users');
     renderEmployees(employees);
   } catch (err) {
     console.error('Employee load failed:', err);
+    showTableLoadError('employeeTableBody', 6, err.message);
+    setAppFeedback(`Unable to load authorized users: ${err.message}`, 'error', 'users', true);
   }
 }
 
 function renderEmployees(employees) {
   const body = document.getElementById('employeeTableBody');
+  if (employees.length === 0) {
+    setTableState(body, 6, 'No authorized users yet.', 'empty');
+    return;
+  }
   body.innerHTML = employees.map((emp) => {
     let slots = emp.fingerprint_slot ? [Number(emp.fingerprint_slot)] : [];
     try {
@@ -333,14 +383,19 @@ function renderEmployees(employees) {
   body.querySelectorAll('button[data-action="toggle"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const nextStatus = btn.dataset.status === 'active' ? 'inactive' : 'active';
+      btn.disabled = true;
+      setAppFeedback('Updating user status…', 'pending');
       try {
         await apiFetch(`/employees/${encodeURIComponent(btn.dataset.id)}`, {
           method: 'PATCH',
           body: JSON.stringify({ status: nextStatus }),
         });
-        loadEmployees();
+        await loadEmployees();
+        setAppFeedback('User status updated.', 'success');
       } catch (err) {
-        alert(err.message);
+        setAppFeedback(`Unable to update user: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
       }
     });
   });
@@ -348,12 +403,17 @@ function renderEmployees(employees) {
   body.querySelectorAll('button[data-action="delete"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const name = btn.closest('tr').querySelector('td').textContent.trim();
-      if (!window.confirm(`Delete ${name} from the Allow List?`)) return;
+      if (!await confirmAction('Delete authorized user?', `Remove ${name} from the Allow List?`, 'Delete user')) return;
+      btn.disabled = true;
+      setAppFeedback(`Deleting ${name}…`, 'pending');
       try {
         await apiFetch(`/employees/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
-        loadEmployees();
+        await loadEmployees();
+        setAppFeedback(`${name} was removed from the Allow List.`, 'success');
       } catch (err) {
-        alert(err.message);
+        setAppFeedback(`Unable to delete ${name}: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
       }
     });
   });
@@ -361,6 +421,8 @@ function renderEmployees(employees) {
   body.querySelectorAll('button[data-action="save"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const row = btn.closest('tr');
+      btn.disabled = true;
+      setAppFeedback('Saving user details…', 'pending');
       try {
         await apiFetch(`/employees/${encodeURIComponent(btn.dataset.id)}`, {
           method: 'PATCH',
@@ -370,9 +432,12 @@ function renderEmployees(employees) {
             status: row.querySelector('button[data-action="toggle"]').dataset.status,
           }),
         });
-        btn.textContent = 'Saved';
+        await loadEmployees();
+        setAppFeedback('User details saved.', 'success');
       } catch (err) {
-        alert(err.message);
+        setAppFeedback(`Unable to save user details: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
       }
     });
   });
@@ -385,7 +450,8 @@ function renderEmployees(employees) {
 function wireModeAndGuest() {
   document.querySelectorAll('#view-mode button[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.mode !== 'GUEST') sendModeCommand(btn.dataset.mode, selectedAuthorizedSlots());
+      if (btn.dataset.mode === 'GUEST') focusGuestSetup();
+      else sendModeCommand(btn.dataset.mode, selectedAuthorizedSlots());
     });
   });
 
@@ -424,6 +490,11 @@ function wireModeAndGuest() {
   });
 }
 
+function focusGuestSetup() {
+  switchView('mode');
+  document.getElementById('guestType').focus();
+}
+
 function selectedAuthorizedSlots() {
   return {
     allowed_slots: Array.from(document.querySelectorAll('.authorized-user:checked'))
@@ -436,8 +507,10 @@ async function loadSingleDevice() {
   try {
     const devices = await apiFetch('/devices');
     activeDeviceId = devices[0]?.device_id || null;
+    clearAppFeedback('mode');
   } catch (err) {
     console.error('Device list load failed:', err);
+    setAppFeedback(`Unable to load device status: ${err.message}`, 'error', 'mode', true);
   }
 }
 
@@ -516,8 +589,10 @@ async function sendModeCommand(mode, extra = {}) {
 // ============================================================
 
 async function loadSmsLog() {
+  setTableLoading('smsTableBody', 5);
   try {
     const rows = await apiFetch('/sms-log?limit=200');
+    clearAppFeedback('sms');
     document.getElementById('smsTableBody').innerHTML = rows.map((r) => `
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
@@ -529,6 +604,8 @@ async function loadSmsLog() {
     `).join('') || `<tr><td colspan="5" class="text-muted">No SMS commands logged yet.</td></tr>`;
   } catch (err) {
     console.error('SMS log load failed:', err);
+    showTableLoadError('smsTableBody', 5, err.message);
+    setAppFeedback(`Unable to load SMS history: ${err.message}`, 'error', 'sms', true);
   }
 }
 
@@ -541,10 +618,12 @@ function wireAccessLogFilter() {
 }
 
 async function loadAccessLog() {
+  setTableLoading('accessTableBody', 6);
   try {
     const type = document.getElementById('accessTypeFilter').value;
     const query = type ? `?event_type=${encodeURIComponent(type)}&limit=200` : '?limit=200';
     const rows = await apiFetch(`/access-log${query}`);
+    clearAppFeedback('access');
     document.getElementById('accessTableBody').innerHTML = rows.map((r) => `
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
@@ -557,6 +636,8 @@ async function loadAccessLog() {
     `).join('') || `<tr><td colspan="6" class="text-muted">No events match this filter.</td></tr>`;
   } catch (err) {
     console.error('Access log load failed:', err);
+    showTableLoadError('accessTableBody', 6, err.message);
+    setAppFeedback(`Unable to load access history: ${err.message}`, 'error', 'access', true);
   }
 }
 
@@ -594,19 +675,31 @@ function wireAdmins() {
     const username = document.getElementById('adminUsername').value.trim();
     const password = document.getElementById('adminPassword').value;
 
+    const submitButton = e.target.querySelector('button[type="submit"]');
+    submitButton.disabled = true;
+    setAppFeedback('Adding admin account…', 'pending');
     try {
       await apiFetch('/admins', { method: 'POST', body: JSON.stringify({ phone, name, username, password }) });
       e.target.reset();
-      loadAdmins();
+      await loadAdmins();
+      setAppFeedback('Admin account added.', 'success');
     } catch (err) {
-      alert(err.message);
+      setAppFeedback(`Unable to add admin: ${err.message}`, 'error');
+    } finally {
+      submitButton.disabled = false;
     }
   });
 }
 
 async function loadAdmins() {
+  setTableLoading('adminTableBody', 6);
   try {
     const admins = await apiFetch('/admins');
+    clearAppFeedback('admins');
+    if (admins.length === 0) {
+      setTableState(document.getElementById('adminTableBody'), 6, 'No admin accounts found.', 'empty');
+      return;
+    }
     document.getElementById('adminTableBody').innerHTML = admins.map((a) => {
       let slots = [];
       try {
@@ -680,6 +773,8 @@ async function loadAdmins() {
         const phone = row.querySelector('[data-admin-field="phone"]').value.trim();
         const name = row.querySelector('[data-admin-field="name"]').value.trim();
         const username = row.querySelector('[data-admin-field="username"]').value.trim();
+        btn.disabled = true;
+        setAppFeedback('Saving admin details…', 'pending');
         try {
           const result = await apiFetch(`/admins/${encodeURIComponent(currentPhone)}`, {
             method: 'PATCH',
@@ -687,30 +782,38 @@ async function loadAdmins() {
           });
           if (result.token) Auth.setToken(result.token);
           await loadAdmins();
+          setAppFeedback('Admin details saved.', 'success');
         } catch (err) {
-          alert(err.message);
+          setAppFeedback(`Unable to save admin details: ${err.message}`, 'error');
+        } finally {
+          btn.disabled = false;
         }
       });
     });
 
     document.querySelectorAll('#adminTableBody button[data-action="reconcile-admin"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm(`Remove any device fingerprints associated with ${btn.dataset.name}? After cleanup, enrollment must be retried by SMS from the registered phone.`)) return;
+        if (!await confirmAction('Reconcile admin fingerprint?', `Remove device fingerprints associated with ${btn.dataset.name}? Enrollment must then be retried by SMS from the registered phone.`, 'Reconcile')) return;
         btn.disabled = true;
+        setAppFeedback(`Reconciling fingerprints for ${btn.dataset.name}…`, 'pending');
         try {
           const result = await apiFetch(`/admins/${encodeURIComponent(btn.dataset.phone)}/fingerprint-reconcile`, { method: 'POST' });
           btn.title = 'Reconciling fingerprints on device';
           await waitForAdminFingerprintReconciliation(result.command_id, result.device_id, btn.dataset.name);
         } catch (err) {
-          alert(err.message);
+          setAppFeedback(`Unable to reconcile fingerprints: ${err.message}`, 'error');
           await loadAdmins();
+        } finally {
+          btn.disabled = false;
         }
       });
     });
 
     document.querySelectorAll('#adminTableBody button[data-action="remove"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm(`Remove admin ${btn.dataset.phone}?`)) return;
+        if (!await confirmAction('Remove admin account?', `Remove admin ${btn.dataset.phone}?`, 'Remove admin')) return;
+        btn.disabled = true;
+        setAppFeedback(`Removing admin ${btn.dataset.phone}…`, 'pending');
         try {
           const result = await apiFetch(`/admins/${encodeURIComponent(btn.dataset.phone)}`, { method: 'DELETE' });
           if (result && result.status === 'pending' && result.command_id && result.device_id) {
@@ -718,15 +821,20 @@ async function loadAdmins() {
             btn.textContent = 'Removing…';
             await waitForAdminFingerprintDeletion(result.command_id, result.device_id);
           } else {
-            loadAdmins();
+            await loadAdmins();
+            setAppFeedback('Admin account removed.', 'success');
           }
         } catch (err) {
-          alert(err.message);
+          setAppFeedback(`Unable to remove admin: ${err.message}`, 'error');
+        } finally {
+          btn.disabled = false;
         }
       });
     });
   } catch (err) {
     console.error('Admin list load failed:', err);
+    showTableLoadError('adminTableBody', 6, err.message);
+    setAppFeedback(`Unable to load admin accounts: ${err.message}`, 'error', 'admins', true);
   }
 }
 
@@ -737,22 +845,23 @@ async function waitForAdminFingerprintDeletion(commandId, deviceId) {
     try {
       const state = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
       if (state.status === 'confirmed') {
-        loadAdmins();
+        setAppFeedback('Admin fingerprint removal confirmed.', 'success');
+        await loadAdmins();
         return;
       }
       if (['rejected', 'failed', 'timed_out'].includes(state.status)) {
-        alert(`Admin removal failed: ${state.failure_reason || state.status}`);
-        loadAdmins();
+        setAppFeedback(`Admin removal failed: ${state.failure_reason || state.status}`, 'error');
+        await loadAdmins();
         return;
       }
     } catch (err) {
-      alert(`Admin removal status unavailable: ${err.message}`);
-      loadAdmins();
+      setAppFeedback(`Admin removal status unavailable: ${err.message}`, 'error');
+      await loadAdmins();
       return;
     }
   }
-  alert('Admin fingerprint deletion is still pending. The admin remains listed until the device confirms removal.');
-  loadAdmins();
+  setAppFeedback('Admin fingerprint deletion is still pending. The admin remains listed until the device confirms removal.', 'pending');
+  await loadAdmins();
 }
 
 async function waitForAdminFingerprintReconciliation(commandId, deviceId, adminName) {
@@ -762,22 +871,22 @@ async function waitForAdminFingerprintReconciliation(commandId, deviceId, adminN
     try {
       const state = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
       if (state.status === 'confirmed') {
-        alert(`Device cleanup confirmed. Retry enrollment by sending "ENROLL ${adminName} ADMIN" from the registered phone.`);
+        setAppFeedback(`Device cleanup confirmed. Retry enrollment by sending "ENROLL ${adminName} ADMIN" from the registered phone.`, 'success');
         await loadAdmins();
         return;
       }
       if (['rejected', 'failed', 'timed_out'].includes(state.status)) {
-        alert(`Fingerprint reconciliation failed: ${state.failure_reason || state.status}`);
+        setAppFeedback(`Fingerprint reconciliation failed: ${state.failure_reason || state.status}`, 'error');
         await loadAdmins();
         return;
       }
     } catch (err) {
-      alert(`Fingerprint reconciliation status unavailable: ${err.message}`);
+      setAppFeedback(`Fingerprint reconciliation status unavailable: ${err.message}`, 'error');
       await loadAdmins();
       return;
     }
   }
-  alert('Fingerprint reconciliation is still pending. Wait for the device result before retrying.');
+  setAppFeedback('Fingerprint reconciliation is still pending. Wait for the device result before retrying.', 'pending');
   await loadAdmins();
 }
 
@@ -786,6 +895,44 @@ async function waitForAdminFingerprintReconciliation(commandId, deviceId, adminN
 // ============================================================
 
 function hide(id) { document.getElementById(id).classList.add('hidden'); }
+function setAppFeedback(message, type = 'error', retryView = null, clearOnLoad = false) {
+  const feedback = document.getElementById('appFeedback');
+  const retry = document.getElementById('appFeedbackRetry');
+  feedback.className = `app-feedback ${type}`;
+  document.getElementById('appFeedbackMessage').textContent = message;
+  retry.hidden = !retryView;
+  if (retryView) {
+    retry.dataset.retryView = retryView;
+    feedback.dataset.view = retryView;
+  } else {
+    delete retry.dataset.retryView;
+    delete feedback.dataset.view;
+  }
+  if (clearOnLoad) feedback.dataset.clearOnLoad = 'true';
+  else delete feedback.dataset.clearOnLoad;
+}
+function clearAppFeedback(view) {
+  const feedback = document.getElementById('appFeedback');
+  if (feedback.dataset.clearOnLoad === 'true' && (!feedback.dataset.view || feedback.dataset.view === view)) {
+    feedback.classList.add('hidden');
+  }
+}
+function setTableState(body, colspan, message, state, retryView = null) {
+  const retry = retryView
+    ? ` <button class="btn" type="button" data-retry-view="${escapeHtml(retryView)}">Retry</button>`
+    : '';
+  body.innerHTML = `<tr data-table-state="${state}"><td colspan="${colspan}" class="table-state ${state === 'error' ? 'error-text' : 'text-muted'}">${escapeHtml(message)}${retry}</td></tr>`;
+}
+function setTableLoading(bodyId, colspan) {
+  const body = document.getElementById(bodyId);
+  if (body.children.length === 0) setTableState(body, colspan, 'Loading…', 'loading');
+}
+function showTableLoadError(bodyId, colspan, message) {
+  const body = document.getElementById(bodyId);
+  if (!body.querySelector('tr:not([data-table-state])')) {
+    setTableState(body, colspan, `Unable to load data: ${message}`, 'error');
+  }
+}
 function showError(id, message) {
   const el = document.getElementById(id);
   el.textContent = message;

@@ -34,6 +34,18 @@
   </div>
 </div>
 
+<div id="actionConfirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="actionConfirmTitle" aria-describedby="actionConfirmMessage">
+  <div class="modal-card">
+    <p class="eyebrow">CONFIRM ACTION</p>
+    <h2 id="actionConfirmTitle"></h2>
+    <p id="actionConfirmMessage" class="helptext"></p>
+    <div class="modal-actions btn-row">
+      <button id="cancelActionConfirmBtn" class="btn" type="button">Cancel</button>
+      <button id="acceptActionConfirmBtn" class="btn danger" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===================== LOGIN ===================== -->
 <div id="loginScreen" class="login-screen">
   <div class="login-card">
@@ -77,19 +89,23 @@
       <img src="cfcst_logo.png" alt="CFCST logo" class="brand-logo" />
       <div class="brand-copy"><strong>MALIDEGAO<span>ADMIN</span><br></strong><small>Lock Control center</small></div>
     </div>
-    <div class="nav-label">Workspace</div>
-    <button class="nav-item active" data-view="overview">Overview</button>
-    <button class="nav-item" data-view="users">Authorized List</button>
+    <button class="nav-item nav-overview active" data-view="overview">Overview</button>
     <button class="nav-item" data-view="mode">Mode &amp; Guest</button>
-    <div class="nav-label">Audit &amp; administration</div>
+    <div class="nav-label">Audit</div>
     <button class="nav-item" data-view="sms">SMS Log</button>
     <button class="nav-item" data-view="access">Access Log</button>
+    <div class="nav-label">User Management</div>
+    <button class="nav-item" data-view="users">Allow List</button>
     <button class="nav-item" data-view="admins">Admins</button>
     <div class="nav-spacer"></div>
     <button class="nav-item" id="logoutBtn"><span class="nav-icon" aria-hidden="true">↪</span> Log out</button>
   </nav>
 
   <main class="main">
+    <div id="appFeedback" class="app-feedback hidden" role="status" aria-live="polite">
+      <span id="appFeedbackMessage"></span>
+      <button id="appFeedbackRetry" class="btn" type="button" hidden>Retry</button>
+    </div>
 
     <!-- ---------- Overview ---------- -->
     <section id="view-overview" class="view">
@@ -107,7 +123,7 @@
           <button class="btn" data-mode="UNLOCK">UNLOCK</button>
           <button class="btn" data-mode="ADMIN">ADMIN</button>
           <button class="btn" data-mode="AUTHORIZED">AUTHORIZED</button>
-          <button class="btn" data-mode="GUEST">GUEST</button>
+          <button class="btn" data-mode="GUEST">GUEST SETUP</button>
         </div>
         <div id="overviewCommandFeedback" class="feedback helptext" role="status" aria-live="polite"></div>
       </div>
@@ -145,7 +161,7 @@
           <button class="btn" data-mode="UNLOCK">UNLOCK</button>
           <button class="btn" data-mode="ADMIN">ADMIN</button>
           <button class="btn" data-mode="AUTHORIZED">AUTHORIZED</button>
-          <button class="btn" data-mode="GUEST">GUEST</button>
+          <button class="btn" data-mode="GUEST">GUEST WINDOW</button>
         </div>
       </div>
 
