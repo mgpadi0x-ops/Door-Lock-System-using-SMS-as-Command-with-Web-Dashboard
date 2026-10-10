@@ -297,16 +297,23 @@ async function loadEmployees() {
 function renderEmployees(employees) {
   const body = document.getElementById('employeeTableBody');
   body.innerHTML = employees.map((emp) => {
-    let slotCount = emp.fingerprint_slot ? 1 : 0;
+    let slots = emp.fingerprint_slot ? [Number(emp.fingerprint_slot)] : [];
     try {
-      const slots = JSON.parse(emp.fingerprint_slots || '[]');
-      if (Array.isArray(slots) && slots.length > 0) slotCount = slots.length;
+      const parsedSlots = JSON.parse(emp.fingerprint_slots || '[]');
+      if (Array.isArray(parsedSlots) && parsedSlots.length > 0) slots = parsedSlots.map(Number);
     } catch (_) { /* fall back to the primary slot */ }
-    const backupCount = Number(emp.template_backup_count || 0);
+    const backedUpSlots = String(emp.template_backup_slots || '').split(',').filter(Boolean).map(Number);
+    const backedUpCount = slots.filter((slot) => backedUpSlots.includes(slot)).length;
     const restoreErrors = Number(emp.template_restore_error_count || 0);
-    const backupStatus = restoreErrors > 0
-      ? `${backupCount}/${slotCount} · restore issue`
-      : `${backupCount}/${slotCount} backed up`;
+    const pendingSlots = slots.filter((slot) => !backedUpSlots.includes(slot));
+    const backupStatus = slots.length === 0
+      ? 'No fingerprint slots'
+      : [
+          pendingSlots.length > 0
+            ? `Backup pending (retrying) · slots ${pendingSlots.join(', ')}`
+            : `${backedUpCount}/${slots.length} backed up`,
+          restoreErrors > 0 ? 'restore issue' : '',
+        ].filter(Boolean).join(' · ');
     return `
     <tr>
       <td><input type="checkbox" class="authorized-user" data-slots="${escapeHtml(emp.fingerprint_slots || JSON.stringify(emp.fingerprint_slot ? [Number(emp.fingerprint_slot)] : []))}" ${emp.status === 'active' ? 'checked' : ''} ${emp.fingerprint_slot ? '' : 'disabled'} aria-label="Allow ${escapeHtml(emp.name)}"></td>
@@ -606,10 +613,18 @@ async function loadAdmins() {
         const parsedSlots = JSON.parse(a.fingerprint_slots || '[]');
         if (Array.isArray(parsedSlots)) slots = parsedSlots;
       } catch (_) { /* no saved fingerprint slots */ }
+      const backedUpSlots = String(a.template_backup_slots || '').split(',').filter(Boolean).map(Number);
+      const pendingSlots = slots.filter((slot) => !backedUpSlots.includes(Number(slot)));
       const enrollmentStatus = a.fingerprint_status || 'not_enrolled';
+      const backupStatus = [
+        pendingSlots.length > 0
+          ? `backup pending (retrying) ${pendingSlots.join(', ')}`
+          : slots.length > 0 ? 'backed up' : '',
+        Number(a.template_restore_error_count || 0) > 0 ? 'restore issue' : '',
+      ].filter(Boolean).map((status) => ` · ${status}`).join('');
       const fingerprintStatus = enrollmentStatus === 'enrolled' && slots.length > 0
-        ? `Enrolled · slots ${slots.join(', ')}`
-        : enrollmentStatus.replace('_', ' ');
+        ? `Enrolled · slots ${slots.join(', ')}${backupStatus}`
+        : enrollmentStatus.replace('_', ' ') + backupStatus;
       const fingerprintBadgeClass = {
         enrolled: 'ok',
         pending: 'pending',

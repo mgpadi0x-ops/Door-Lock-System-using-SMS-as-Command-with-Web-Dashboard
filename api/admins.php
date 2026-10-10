@@ -15,9 +15,20 @@ function admins_publish_sms_policy(PDO $pdo): void {
 function admins_list(): void {
     $pdo = get_db();
     prune_expired_admin_fingerprint_enrollments($pdo);
-    $admins = $pdo->query(
-        'SELECT phone, name, username, added_by, added_at, fingerprint_status, fingerprint_slots FROM admins ORDER BY added_at'
-    )->fetchAll();
+    $deviceId = single_device_id($pdo);
+    $stmt = $pdo->prepare(
+        'SELECT a.phone, a.name, a.username, a.added_by, a.added_at, a.fingerprint_status, a.fingerprint_slots,
+            (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :backup_device AND ft.employee_id = a.fingerprint_employee_id AND ft.template_revision <> \'\') AS template_backup_count,
+            (SELECT GROUP_CONCAT(ft.fingerprint_slot ORDER BY ft.fingerprint_slot) FROM fingerprint_templates ft WHERE ft.device_id = :slots_device AND ft.employee_id = a.fingerprint_employee_id AND ft.template_revision <> \'\') AS template_backup_slots,
+            (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :error_device AND ft.employee_id = a.fingerprint_employee_id AND ft.restore_error IS NOT NULL) AS template_restore_error_count
+         FROM admins a ORDER BY a.added_at'
+    );
+    $stmt->execute([
+        ':backup_device' => $deviceId,
+        ':slots_device' => $deviceId,
+        ':error_device' => $deviceId,
+    ]);
+    $admins = $stmt->fetchAll();
     admins_publish_sms_policy($pdo);
     json_response($admins);
 }

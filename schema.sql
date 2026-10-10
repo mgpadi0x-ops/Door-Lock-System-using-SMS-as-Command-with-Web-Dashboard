@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS fingerprint_templates (
   employee_active    TINYINT(1) NOT NULL DEFAULT 1,
   template_format    SMALLINT NOT NULL DEFAULT 1,
   template_sha256    CHAR(64) NOT NULL,
+  template_revision  CHAR(64) NOT NULL DEFAULT '',
   template_ciphertext MEDIUMBLOB NOT NULL,
   nonce              BINARY(12) NOT NULL,
   auth_tag           BINARY(16) NOT NULL,

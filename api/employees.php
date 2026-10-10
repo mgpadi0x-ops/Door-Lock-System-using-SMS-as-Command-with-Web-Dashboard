@@ -25,12 +25,14 @@ function employees_list(): void {
     ensure_enrollment_table($pdo);
     $deviceId = single_device_id($pdo);
     $stmt = $pdo->prepare('SELECT e.id, e.name, e.role, e.fingerprint_slot, e.fingerprint_slots, e.status, e.created_at,
-        (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :backup_device AND ft.employee_id = e.id) AS template_backup_count,
+        (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :backup_device AND ft.employee_id = e.id AND ft.template_revision <> \'\') AS template_backup_count,
+        (SELECT GROUP_CONCAT(ft.fingerprint_slot ORDER BY ft.fingerprint_slot) FROM fingerprint_templates ft WHERE ft.device_id = :slots_device AND ft.employee_id = e.id AND ft.template_revision <> \'\') AS template_backup_slots,
         (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :restore_device AND ft.employee_id = e.id AND ft.last_restored_at IS NOT NULL) AS template_restored_count,
         (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :error_device AND ft.employee_id = e.id AND ft.restore_error IS NOT NULL) AS template_restore_error_count
         FROM employees e ORDER BY e.name');
     $stmt->execute([
         ':backup_device' => $deviceId,
+        ':slots_device' => $deviceId,
         ':restore_device' => $deviceId,
         ':error_device' => $deviceId,
     ]);

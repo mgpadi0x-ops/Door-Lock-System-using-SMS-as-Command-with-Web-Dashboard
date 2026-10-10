@@ -130,6 +130,7 @@ bool deferredRestoreTransferPending = false;
 String deferredRestoreTransferId;
 bool metadataRestorePending = false;
 String pendingTemplateBackupEventId;
+String pendingTemplateBackupRevision;
 bool pendingTemplateBackupAcknowledged = false;
 uint16_t restoreExpectedCount = 0;
 uint16_t restoreRequiredMinCount = 0;
@@ -228,11 +229,14 @@ void maintainGsm();
 void maintainMqtt();
 void monitorLock();
 bool fingerprintBackupTransportSecure();
+String fingerprintSha256(const uint8_t *templateBytes, size_t templateLength);
+String fingerprintBackupRevision(const String &templateHash, const String &employeeId,
+                                 const String &name, const String &role, bool active, uint8_t format);
 bool queueFingerprintRestoreRequest();
 bool backupNextFingerprintTemplate();
 bool restoreFingerprintTemplate(JsonObjectConst command);
 bool queueFingerprintRestoreResult(const String &transferId, const String &employeeId,
-                                   uint16_t slot, bool success, const String &reason);
+                                   uint16_t slot, const String &revision, bool success, const String &reason);
 
 bool isAuthorizedSmsSender(const String &sender) {
   // The dashboard defines an empty policy as unrestricted SMS access until
@@ -1354,8 +1358,12 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   if (String(topic).startsWith(ackPrefix)) {
     const String ackEventId = String(topic).substring(ackPrefix.length());
     if (ackEventId.length() > 0 && ackEventId == pendingTemplateBackupEventId) {
-      pendingTemplateBackupAcknowledged = true;
-      Serial.println(F("FP backup: backend database acknowledgement received"));
+      StaticJsonDocument<160> ackDocument;
+      if (deserializeJson(ackDocument, body) == DeserializationError::Ok
+          && String(ackDocument["template_revision"] | "") == pendingTemplateBackupRevision) {
+        pendingTemplateBackupAcknowledged = true;
+        Serial.println(F("FP backup: matching backend revision acknowledgement received"));
+      }
     }
     if (ackEventId.length() > 0) {
       const bool removed = eventQueue.acknowledge(ackEventId);
@@ -1445,13 +1453,14 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
     }
     const String transferId = document["transfer_id"] | "";
     const String employeeId = document["employee_id"] | "";
+    const String templateRevision = document["template_revision"] | "";
     const uint16_t slot = document["fingerprint_slot"] | 0;
     Serial.print(F("FP restore command received: slot=")); Serial.print(slot);
     Serial.print(F(" transfer=")); Serial.println(transferId);
     const bool restored = restoreFingerprintTemplate(document.as<JsonObjectConst>());
     if (restored) restoreCompletedCount++;
     else restoreFailedCount++;
-    if (!queueFingerprintRestoreResult(transferId, employeeId, slot, restored,
+    if (!queueFingerprintRestoreResult(transferId, employeeId, slot, templateRevision, restored,
           restored ? "Template restored and verified" : "Template restore failed")) {
       Serial.println(F("Could not queue fingerprint restore result."));
     }
@@ -2225,6 +2234,14 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
   document["role"] = role;
   document["active"] = active;
   document["template_format"] = 1;
+  const String templateHash = fingerprintSha256(templateTransferBuffer, templateLength);
+  const String revision = fingerprintBackupRevision(templateHash, employeeId, name, role, active, 1);
+  if (templateHash.length() != 64 || revision.length() != 64) {
+    Serial.println(F("FP backup failed: could not calculate template revision"));
+    return false;
+  }
+  document["template_sha256"] = templateHash;
+  document["template_revision"] = revision;
   document["template_data"] = encodeBase64(templateTransferBuffer, templateLength);
   String payload;
   const size_t payloadLength = measureJson(document);
@@ -2238,10 +2255,12 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
   Serial.print(F(" template_bytes=")); Serial.print(templateLength);
   Serial.print(F(" mqtt_bytes=")); Serial.println(payload.length());
   pendingTemplateBackupEventId = eventId;
+  pendingTemplateBackupRevision = revision;
   pendingTemplateBackupAcknowledged = false;
   if (!mqtt.publish(topic.c_str(), payload.c_str(), false)) {
     Serial.print(F("FP backup failed: MQTT publish returned false, state=")); Serial.println(mqtt.state());
     pendingTemplateBackupEventId = "";
+    pendingTemplateBackupRevision = "";
     return false;
   }
   Serial.println(F("FP backup: waiting up to 20 seconds for database acknowledgement"));
@@ -2254,13 +2273,27 @@ bool queueFingerprintTemplateBackup(uint16_t slot, const String &name, const Str
     mqtt.loop();
     delay(10);
   }
-  const bool acknowledged = pendingTemplateBackupAcknowledged;
+  bool acknowledged = pendingTemplateBackupAcknowledged;
   pendingTemplateBackupEventId = "";
+  pendingTemplateBackupRevision = "";
   pendingTemplateBackupAcknowledged = false;
   if (acknowledged) {
-    devicePreferences.putBool((String("template_backup_") + slot).c_str(), true);
-    lastTemplateBackupAttemptAt = 0;
-    Serial.print(F("FP backup complete: database acknowledged slot=")); Serial.println(slot);
+    size_t currentLength = 0;
+    const bool metadataStillMatches = slotEmployeeId(slot) == employeeId
+        && slotName(slot) == name && slotRole(slot) == role && slotIsActive(slot) == active;
+    const bool templateStillMatches = metadataStillMatches
+        && readFingerprintTemplate(slot, templateCompareBuffer, sizeof(templateCompareBuffer), currentLength)
+        && fingerprintBackupRevision(fingerprintSha256(templateCompareBuffer, currentLength),
+             slotEmployeeId(slot), slotName(slot), slotRole(slot), slotIsActive(slot), 1) == revision;
+    const String syncKey = String("sr") + slot;
+    if (templateStillMatches && devicePreferences.putString(syncKey.c_str(), revision.c_str()) > 0
+        && devicePreferences.getString(syncKey.c_str(), "") == revision) {
+      lastTemplateBackupAttemptAt = 0;
+      Serial.print(F("FP backup complete: database acknowledged revision for slot=")); Serial.println(slot);
+    } else {
+      acknowledged = false;
+      Serial.print(F("FP backup not marked synced: slot changed during transfer, slot=")); Serial.println(slot);
+    }
   } else {
     Serial.print(F("FP backup failed: no database acknowledgement, slot=")); Serial.print(slot);
     Serial.print(F(" elapsed_ms=")); Serial.print(millis() - startedAt);
@@ -2277,7 +2310,7 @@ bool backupNextFingerprintTemplate() {
   for (uint16_t slot = 1; slot < 128; slot++) {
     const String slotKey = String(slot);
     if (!fingerprintNames.isKey(slotKey.c_str())
-        || devicePreferences.getBool((String("template_backup_") + slot).c_str(), false)) continue;
+        || devicePreferences.getString((String("sr") + slot).c_str(), "").length() == 64) continue;
     lastTemplateBackupAttemptAt = millis();
     const String employeeId = slotEmployeeId(slot);
     const String name = slotName(slot);
@@ -2331,7 +2364,7 @@ bool queueFingerprintRestoreRequest() {
 }
 
 bool queueFingerprintRestoreResult(const String &transferId, const String &employeeId,
-                                   uint16_t slot, bool success, const String &reason) {
+                                   uint16_t slot, const String &revision, bool success, const String &reason) {
   const String eventId = newId("restore-result");
   StaticJsonDocument<384> document;
   document["event_id"] = eventId;
@@ -2340,6 +2373,7 @@ bool queueFingerprintRestoreResult(const String &transferId, const String &emplo
   document["transfer_id"] = transferId;
   document["employee_id"] = employeeId;
   document["fingerprint_slot"] = slot;
+  document["template_revision"] = revision;
   document["success"] = success;
   document["reason"] = reason;
   String payload;
@@ -2352,10 +2386,14 @@ bool queueFingerprintRestoreResult(const String &transferId, const String &emplo
 }
 
 bool matchesTemplateSha256(const uint8_t *templateBytes, size_t templateLength, const String &expectedHash) {
-  if (expectedHash.length() != 64) return false;
+  return expectedHash.length() == 64
+      && fingerprintSha256(templateBytes, templateLength).equalsIgnoreCase(expectedHash);
+}
+
+String fingerprintSha256(const uint8_t *templateBytes, size_t templateLength) {
   const mbedtls_md_info_t *digestInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
   uint8_t digest[32];
-  if (digestInfo == nullptr || mbedtls_md(digestInfo, templateBytes, templateLength, digest) != 0) return false;
+  if (digestInfo == nullptr || mbedtls_md(digestInfo, templateBytes, templateLength, digest) != 0) return "";
 
   static const char hexDigits[] = "0123456789abcdef";
   char actualHash[65];
@@ -2364,7 +2402,19 @@ bool matchesTemplateSha256(const uint8_t *templateBytes, size_t templateLength, 
     actualHash[index * 2 + 1] = hexDigits[digest[index] & 0x0F];
   }
   actualHash[64] = '\0';
-  return expectedHash.equalsIgnoreCase(actualHash);
+  return String(actualHash);
+}
+
+String fingerprintBackupRevision(const String &templateHash, const String &employeeId,
+                                 const String &name, const String &role, bool active, uint8_t format) {
+  String identity;
+  identity.reserve(employeeId.length() + name.length() + role.length() + templateHash.length() + 48);
+  identity += String(employeeId.length()) + ":" + employeeId + "|";
+  identity += String(name.length()) + ":" + name + "|";
+  identity += String(role.length()) + ":" + role + "|";
+  identity += active ? "1|" : "0|";
+  identity += String(format) + "|" + templateHash;
+  return fingerprintSha256(reinterpret_cast<const uint8_t *>(identity.c_str()), identity.length());
 }
 
 bool restoreFingerprintTemplate(JsonObjectConst command) {
@@ -2374,6 +2424,7 @@ bool restoreFingerprintTemplate(JsonObjectConst command) {
   const String role = command["role"] | "";
   const String encoded = command["template_data"] | "";
   const String expectedHash = command["template_sha256"] | "";
+  const String expectedRevision = command["template_revision"] | "";
   const bool active = command["active"] | false;
   const uint8_t format = command["template_format"] | 0;
   size_t templateLength = 0;
@@ -2392,6 +2443,12 @@ bool restoreFingerprintTemplate(JsonObjectConst command) {
   }
   if (!matchesTemplateSha256(templateTransferBuffer, templateLength, expectedHash)) {
     Serial.println(F("FP restore failed: template SHA-256 mismatch"));
+    return false;
+  }
+  const String templateHash = fingerprintSha256(templateTransferBuffer, templateLength);
+  const String revision = fingerprintBackupRevision(templateHash, employeeId, name, role, active, format);
+  if (revision.length() != 64 || (expectedRevision.length() > 0 && expectedRevision != revision)) {
+    Serial.println(F("FP restore failed: template revision mismatch"));
     return false;
   }
   Serial.print(F("FP restore: decoded template bytes=")); Serial.println(templateLength);
@@ -2444,7 +2501,9 @@ bool restoreFingerprintTemplate(JsonObjectConst command) {
     return false;
   }
   authorizedSlots[slot] = active;
-  devicePreferences.putBool((String("template_backup_") + slot).c_str(), true);
+  const String syncKey = String("sr") + slot;
+  if (expectedRevision.length() > 0) devicePreferences.putString(syncKey.c_str(), revision.c_str());
+  else devicePreferences.remove(syncKey.c_str());
   if (role == "ADMIN" && adminSlot() == 0) setAdminSlot(slot);
   fingerprint.getTemplateCount();
   hasTemplates = fingerprint.templateCount > 0;

@@ -593,13 +593,15 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         return;
     }
 
-    if ($eventType !== 'fingerprint_restore_request' && mqtt_event_exists($pdo, (string) $eventId)) {
-        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
+    if ($eventType === 'fingerprint_template_backup') {
+        $revision = fingerprint_template_store($pdo, (string) $eventId, $deviceId, $payload);
+        $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", json_encode([
+            'template_revision' => $revision,
+        ], JSON_THROW_ON_ERROR), 1, false);
         return;
     }
 
-    if ($eventType === 'fingerprint_template_backup') {
-        fingerprint_template_store($pdo, (string) $eventId, $deviceId, $payload);
+    if ($eventType !== 'fingerprint_restore_request' && mqtt_event_exists($pdo, (string) $eventId)) {
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
     }
@@ -612,8 +614,14 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         $success = !empty($payload['success']);
         $stmt = $pdo->prepare('UPDATE fingerprint_templates
             SET last_restored_at=?, restore_error=?
-            WHERE device_id=? AND fingerprint_slot=?');
-        $stmt->execute([$success ? now_utc() : null, $success ? null : substr((string) ($payload['reason'] ?? 'Restore failed'), 0, 255), $deviceId, $slot]);
+            WHERE device_id=? AND fingerprint_slot=? AND template_revision=?');
+        $stmt->execute([
+            $success ? now_utc() : null,
+            $success ? null : substr((string) ($payload['reason'] ?? 'Restore failed'), 0, 255),
+            $deviceId,
+            $slot,
+            (string) ($payload['template_revision'] ?? ''),
+        ]);
         fingerprint_template_record_event($pdo, (string) $eventId, $deviceId, 'fingerprint_template_restore_result');
         $mqtt->publish("{$prefix}/{$deviceId}/ack/{$eventId}", '', 1);
         return;
@@ -633,16 +641,44 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
         $templateCount = 0;
         foreach ($stmt->fetchAll() as $row) {
             $template = fingerprint_template_decrypt($row);
+            $name = (string) ($row['current_admin_name'] ?: $row['current_employee_name'] ?: $row['employee_name']);
+            $role = $row['current_admin_name'] ? 'ADMIN' : ($row['current_employee_role'] ?: $row['employee_role']);
+            $active = $row['current_admin_name'] !== null || $row['current_employee_status'] === 'active';
+            $revision = fingerprint_template_revision(
+                (string) $row['template_sha256'],
+                (string) $row['employee_id'],
+                $name,
+                (string) $role,
+                $active,
+                (int) $row['template_format']
+            );
+            if (!hash_equals((string) $row['template_revision'], $revision)
+                || $row['employee_name'] !== $name || $row['employee_role'] !== $role
+                || (bool) $row['employee_active'] !== $active) {
+                $pdo->prepare('UPDATE fingerprint_templates
+                    SET employee_name=?, employee_role=?, employee_active=?, template_revision=?,
+                        last_restored_at=NULL, restore_error=NULL, updated_at=?
+                    WHERE device_id=? AND fingerprint_slot=?')->execute([
+                    $name,
+                    $role,
+                    $active ? 1 : 0,
+                    $revision,
+                    now_utc(),
+                    $deviceId,
+                    (int) $row['fingerprint_slot'],
+                ]);
+            }
             $command = [
                 'type' => 'RESTORE_TEMPLATE',
                 'transfer_id' => (string) $eventId,
                 'employee_id' => $row['employee_id'],
-                'name' => $row['current_admin_name'] ?: $row['current_employee_name'],
-                'role' => $row['current_admin_name'] ? 'ADMIN' : ($row['current_employee_role'] ?: $row['employee_role']),
-                'active' => $row['current_admin_name'] !== null || $row['current_employee_status'] === 'active',
+                'name' => $name,
+                'role' => $role,
+                'active' => $active,
                 'fingerprint_slot' => (int) $row['fingerprint_slot'],
                 'template_format' => (int) $row['template_format'],
                 'template_sha256' => $row['template_sha256'],
+                'template_revision' => $revision,
                 'template_data' => base64_encode($template),
             ];
             $mqtt->publish($topic, json_encode($command, JSON_THROW_ON_ERROR), 1, false);
@@ -765,7 +801,10 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                         !empty($updatePayload['active']) ? 'active' : 'inactive',
                         $updatePayload['employee_id'],
                     ]);
-                    $pdo->prepare('UPDATE fingerprint_templates SET employee_name=?, employee_role=?, employee_active=?, updated_at=? WHERE device_id=? AND employee_id=?')->execute([
+                    $pdo->prepare("UPDATE fingerprint_templates
+                        SET employee_name=?, employee_role=?, employee_active=?, template_revision='',
+                            last_restored_at=NULL, restore_error=NULL, updated_at=?
+                        WHERE device_id=? AND employee_id=?")->execute([
                         $updatePayload['name'] ?? '',
                         $updatePayload['role'] ?? 'AUTHORIZED',
                         !empty($updatePayload['active']) ? 1 : 0,
