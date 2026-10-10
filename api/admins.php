@@ -208,3 +208,61 @@ function admins_delete(string $phone, array $authAdmin): void {
     admins_publish_sms_policy($pdo);
     json_response(null, 204);
 }
+
+function admins_reconcile_fingerprint(string $phone, array $authAdmin): void {
+    $pdo = get_db();
+    prune_expired_device_commands($pdo);
+    $stmt = $pdo->prepare('SELECT phone, fingerprint_status, fingerprint_employee_id FROM admins WHERE phone=?');
+    $stmt->execute([$phone]);
+    $admin = $stmt->fetch();
+    if (!$admin) {
+        json_response(['error' => 'Admin not found'], 404);
+    }
+    if ($admin['fingerprint_status'] !== 'failed' || empty($admin['fingerprint_employee_id'])) {
+        json_response(['error' => 'Only failed admin fingerprint enrollments with a saved employee ID can be reconciled'], 409);
+    }
+
+    $deviceId = single_device_id($pdo);
+    $deviceStatus = $pdo->prepare('SELECT * FROM device_status WHERE device_id=?');
+    $deviceStatus->execute([$deviceId]);
+    $deviceRow = device_with_computed_connectivity($deviceStatus->fetch() ?: null);
+    if (!$deviceRow || ($deviceRow['connectivity'] ?? 'offline') !== 'online') {
+        json_response(['error' => 'Device is offline; connect it before reconciling fingerprints'], 503);
+    }
+
+    $stmt = $pdo->prepare("SELECT command_id FROM device_commands
+        WHERE device_id=? AND command_code='ADMIN_FP_RECONCILE' AND status='pending'
+          AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.employee_id'))=? LIMIT 1");
+    $stmt->execute([$deviceId, $admin['fingerprint_employee_id']]);
+    if ($stmt->fetch()) {
+        json_response(['error' => 'Fingerprint reconciliation is already pending for this admin'], 409);
+    }
+
+    require_once __DIR__ . '/../lib/mqtt.php';
+    $commandId = bin2hex(random_bytes(16));
+    $payload = [
+        'type' => 'ADMIN_FP_RECONCILE',
+        'command_id' => $commandId,
+        'employee_id' => $admin['fingerprint_employee_id'],
+    ];
+    $stmt = $pdo->prepare('INSERT INTO device_commands
+        (command_id,device_id,command_code,payload,requested_by,requested_at)
+        VALUES (?,?,?,?,?,?)');
+    $stmt->execute([
+        $commandId,
+        $deviceId,
+        'ADMIN_FP_RECONCILE',
+        json_encode($payload, JSON_THROW_ON_ERROR),
+        $authAdmin['username'] ?? null,
+        now_utc(),
+    ]);
+
+    if (!mqtt_publish_command($deviceId, $payload)) {
+        $failed = $pdo->prepare("UPDATE device_commands SET status='failed', acknowledged_at=?,
+            failure_reason='Admin fingerprint reconciliation could not be published'
+            WHERE command_id=? AND status='pending'");
+        $failed->execute([now_utc(), $commandId]);
+        json_response(['error' => 'Admin fingerprint reconciliation could not be sent to the device'], 503);
+    }
+    json_response(['command_id' => $commandId, 'device_id' => $deviceId, 'status' => 'pending'], 202);
+}

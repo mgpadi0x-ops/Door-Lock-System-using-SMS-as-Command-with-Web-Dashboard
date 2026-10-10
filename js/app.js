@@ -615,6 +615,11 @@ async function loadAdmins() {
         pending: 'pending',
         failed: 'bad',
       }[enrollmentStatus] || 'neutral';
+      const reconcileButton = enrollmentStatus === 'failed'
+        ? `<button class="btn icon-btn" type="button" data-action="reconcile-admin" data-phone="${escapeHtml(a.phone)}" data-name="${escapeHtml(a.name || 'admin')}" title="Reconcile failed fingerprint enrollment" aria-label="Reconcile failed fingerprint enrollment for ${escapeHtml(a.name || a.username || 'admin')}">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M20 12a8 8 0 1 0 2 5"/></svg>
+          </button>`
+        : '';
       return `
       <tr>
         <td><input class="admin-phone admin-editable" data-admin-field="phone" value="${escapeHtml(a.phone)}" aria-label="Phone for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
@@ -623,6 +628,7 @@ async function loadAdmins() {
         <td class="mono">${escapeHtml(a.added_by || 'seed')}</td>
         <td><span class="badge ${fingerprintBadgeClass}">${escapeHtml(fingerprintStatus)}</span></td>
         <td class="admin-actions">
+          ${reconcileButton}
           <button class="btn icon-btn" type="button" data-action="edit-admin" title="Modify admin details" aria-label="Modify admin details for ${escapeHtml(a.name || a.username || 'admin')}">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
           </button>
@@ -672,6 +678,21 @@ async function loadAdmins() {
       });
     });
 
+    document.querySelectorAll('#adminTableBody button[data-action="reconcile-admin"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Remove any device fingerprints associated with ${btn.dataset.name}? After cleanup, enrollment must be retried by SMS from the registered phone.`)) return;
+        btn.disabled = true;
+        try {
+          const result = await apiFetch(`/admins/${encodeURIComponent(btn.dataset.phone)}/fingerprint-reconcile`, { method: 'POST' });
+          btn.title = 'Reconciling fingerprints on device';
+          await waitForAdminFingerprintReconciliation(result.command_id, result.device_id, btn.dataset.name);
+        } catch (err) {
+          alert(err.message);
+          await loadAdmins();
+        }
+      });
+    });
+
     document.querySelectorAll('#adminTableBody button[data-action="remove"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (!confirm(`Remove admin ${btn.dataset.phone}?`)) return;
@@ -717,6 +738,32 @@ async function waitForAdminFingerprintDeletion(commandId, deviceId) {
   }
   alert('Admin fingerprint deletion is still pending. The admin remains listed until the device confirms removal.');
   loadAdmins();
+}
+
+async function waitForAdminFingerprintReconciliation(commandId, deviceId, adminName) {
+  const deadline = Date.now() + 50000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    try {
+      const state = await apiFetch(`/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(commandId)}`);
+      if (state.status === 'confirmed') {
+        alert(`Device cleanup confirmed. Retry enrollment by sending "ENROLL ${adminName} ADMIN" from the registered phone.`);
+        await loadAdmins();
+        return;
+      }
+      if (['rejected', 'failed', 'timed_out'].includes(state.status)) {
+        alert(`Fingerprint reconciliation failed: ${state.failure_reason || state.status}`);
+        await loadAdmins();
+        return;
+      }
+    } catch (err) {
+      alert(`Fingerprint reconciliation status unavailable: ${err.message}`);
+      await loadAdmins();
+      return;
+    }
+  }
+  alert('Fingerprint reconciliation is still pending. Wait for the device result before retrying.');
+  await loadAdmins();
 }
 
 // ============================================================

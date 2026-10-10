@@ -87,6 +87,9 @@ try {
         if ($method === 'PATCH' && $phone !== null) {
             admins_update($phone, $admin);
         }
+        if ($method === 'POST' && $phone !== null && ($segments[2] ?? null) === 'fingerprint-reconcile') {
+            admins_reconcile_fingerprint($phone, $admin);
+        }
         if ($method === 'DELETE' && $phone !== null) {
             admins_delete($phone, $admin);
         }

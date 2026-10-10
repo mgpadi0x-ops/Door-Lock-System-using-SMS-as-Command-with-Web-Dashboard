@@ -393,9 +393,10 @@ function mqtt_handle_admin_enrollment_request(PDO $pdo, MqttClient $mqtt, string
     $senderPhone = trim((string) ($payload['sender_phone'] ?? ''));
     $requestedName = trim((string) ($payload['requested_name'] ?? ''));
     $accepted = false;
-    $reason = 'NO ADMIN ADDED/EXIST: no dashboard admin matches this phone and name';
+    $reason = 'NO ADMIN ADDED/EXIST: no dashboard admin matches this name';
     $employeeId = '';
     $canonicalName = '';
+    $canonicalPhone = '';
 
     if ($requestId === '') {
         throw new RuntimeException('Admin enrollment request is missing request_id');
@@ -439,6 +440,14 @@ function mqtt_handle_admin_enrollment_request(PDO $pdo, MqttClient $mqtt, string
                     WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 2 FOR UPDATE');
                 $stmt->execute([$requestedName]);
                 $matchingAdmins = $stmt->fetchAll();
+                $reconciliationPending = false;
+                if (count($matchingAdmins) === 1 && !empty($matchingAdmins[0]['fingerprint_employee_id'])) {
+                    $pendingCommand = $pdo->prepare("SELECT command_id FROM device_commands
+                        WHERE device_id=? AND command_code='ADMIN_FP_RECONCILE' AND status='pending'
+                          AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.employee_id'))=? LIMIT 1");
+                    $pendingCommand->execute([$deviceId, $matchingAdmins[0]['fingerprint_employee_id']]);
+                    $reconciliationPending = (bool) $pendingCommand->fetch();
+                }
                 $normalizeName = static function (string $value): string {
                     $value = trim($value);
                     return function_exists('mb_strtolower') ? mb_strtolower($value, 'UTF-8') : strtolower($value);
@@ -447,17 +456,27 @@ function mqtt_handle_admin_enrollment_request(PDO $pdo, MqttClient $mqtt, string
                     $reason = 'NO ADMIN ADDED/EXIST: name must match a dashboard admin';
                 } elseif (count($matchingAdmins) > 1) {
                     $reason = 'NO ADMIN ADDED/EXIST: admin name is ambiguous; make dashboard names unique';
+                } elseif ($reconciliationPending) {
+                    $reason = 'Admin fingerprint reconciliation is in progress; retry enrollment after it completes';
                 } elseif ($matchingAdmins[0]['fingerprint_status'] === 'enrolled') {
                     $reason = 'Admin fingerprint is already enrolled';
                 } else {
                     $admin = $matchingAdmins[0];
                     $accepted = true;
                     $canonicalName = (string) $admin['name'];
+                    $canonicalPhone = (string) $admin['phone'];
                     $employeeId = (string) ($admin['fingerprint_employee_id'] ?? '');
                     if ($employeeId === '') $employeeId = 'admin-fingerprint-' . bin2hex(random_bytes(8));
                     $reason = 'Admin verified; fingerprint enrollment authorized';
                     $stmt = $pdo->prepare('UPDATE admins SET fingerprint_status=?, fingerprint_employee_id=? WHERE phone=?');
-                    $stmt->execute(['pending', $employeeId, $senderPhone]);
+                    $stmt->execute(['pending', $employeeId, $canonicalPhone]);
+                    $stmt = $pdo->prepare('SELECT fingerprint_status, fingerprint_employee_id FROM admins WHERE phone=?');
+                    $stmt->execute([$canonicalPhone]);
+                    $updatedAdmin = $stmt->fetch();
+                    if (!$updatedAdmin || $updatedAdmin['fingerprint_status'] !== 'pending'
+                        || $updatedAdmin['fingerprint_employee_id'] !== $employeeId) {
+                        throw new RuntimeException('Matched dashboard admin could not be marked pending for fingerprint enrollment');
+                    }
                 }
             }
 
@@ -468,7 +487,7 @@ function mqtt_handle_admin_enrollment_request(PDO $pdo, MqttClient $mqtt, string
             $stmt->execute([
                 $requestId,
                 $deviceId,
-                $senderPhone,
+                $accepted ? $canonicalPhone : $senderPhone,
                 $canonicalName !== '' ? $canonicalName : $requestedName,
                 (string) ($payload['command_raw'] ?? ''),
                 $accepted ? $employeeId : null,
@@ -704,6 +723,37 @@ function mqtt_handle_event(PDO $pdo, MqttClient $mqtt, string $prefix, string $d
                         throw $e;
                     }
                     mqtt_publish_sms_policy($pdo, $mqtt, $prefix, $deviceId);
+                }
+            }
+            if ($commandRow && $commandRow['command_code'] === 'ADMIN_FP_RECONCILE') {
+                $reconcilePayload = json_decode($commandRow['payload'], true);
+                $employeeId = trim((string) ($reconcilePayload['employee_id'] ?? ''));
+                if ($employeeId !== '') {
+                    $pdo->beginTransaction();
+                    try {
+                        $reset = $pdo->prepare("UPDATE admins
+                            SET fingerprint_status='not_enrolled', fingerprint_employee_id=NULL,
+                                fingerprint_slots=NULL, fingerprint_enrolled_at=NULL
+                            WHERE fingerprint_employee_id=? AND fingerprint_status='failed'");
+                        $reset->execute([$employeeId]);
+                        if ($reset->rowCount() !== 1) {
+                            throw new RuntimeException('Failed admin enrollment changed before reconciliation completed');
+                        }
+                        $pdo->prepare('DELETE FROM fingerprint_templates WHERE device_id=? AND employee_id=?')
+                            ->execute([$deviceId, $employeeId]);
+                        $pdo->prepare("UPDATE admin_enrollment_requests
+                            SET status='failed', reason='Fingerprint templates reconciled; retry by SMS', updated_at=?
+                            WHERE device_id=? AND employee_id=? AND status IN ('approved','failed')")
+                            ->execute([now_utc(), $deviceId, $employeeId]);
+                        $pdo->commit();
+                    } catch (Throwable $e) {
+                        if ($pdo->inTransaction()) $pdo->rollBack();
+                        $pdo->prepare("UPDATE device_commands SET status='failed', acknowledged_at=?,
+                            failure_reason='Device cleanup succeeded but dashboard reconciliation failed'
+                            WHERE command_id=? AND device_id=? AND status='confirmed'")
+                            ->execute([now_utc(), $commandId, $deviceId]);
+                        throw $e;
+                    }
                 }
             }
             if ($commandRow && $commandRow['command_code'] === 'UPDATE_USER') {

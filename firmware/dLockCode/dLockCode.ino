@@ -1537,6 +1537,51 @@ void mqttCallback(char *topic, byte *message, unsigned int length) {
   } else if (strcmp(type, "STATUS_REQUEST") == 0) {
     clearDeviceWorkflow();
     publishStatus();
+  } else if (strcmp(type, "ADMIN_FP_RECONCILE") == 0) {
+    const String employeeId = document["employee_id"] | "";
+    bool success = employeeId.length() > 0 && !enrollmentInProgress && ensureFingerprintReady();
+    if (success) {
+      for (uint16_t slot = 1; slot < 128; slot++) {
+        if (slotEmployeeId(slot) != employeeId) continue;
+
+        const String slotKey = String(slot);
+        const bool hasMetadata = fingerprintNames.isKey(slotKey.c_str())
+            || fingerprintRoles.isKey(slotKey.c_str())
+            || fingerprintIds.isKey(slotKey.c_str())
+            || fingerprintActive.isKey(slotKey.c_str());
+        if (!hasMetadata) continue;
+
+        const uint8_t loadStatus = fingerprint.loadModel(slot);
+        if (loadStatus == FINGERPRINT_OK) {
+          const uint8_t deleteStatus = fingerprint.deleteModel(slot);
+          if (deleteStatus != FINGERPRINT_OK) {
+            success = false;
+            continue;
+          }
+        } else if (loadStatus != FINGERPRINT_BADLOCATION && loadStatus != FINGERPRINT_DBRANGEFAIL) {
+          success = false;
+          continue;
+        }
+
+        fingerprintNames.remove(slotKey.c_str());
+        fingerprintRoles.remove(slotKey.c_str());
+        fingerprintIds.remove(slotKey.c_str());
+        fingerprintActive.remove(slotKey.c_str());
+        devicePreferences.remove((String("allow_") + slot).c_str());
+        authorizedSlots[slot] = false;
+        for (uint8_t adminIndex = 0; adminIndex < 3; adminIndex++) {
+          const String adminKey = String("admin_slot_") + adminIndex;
+          if (devicePreferences.getUShort(adminKey.c_str(), 0) == slot) devicePreferences.remove(adminKey.c_str());
+        }
+        if (devicePreferences.getUShort("admin_slot", 0) == slot) devicePreferences.putUShort("admin_slot", 0);
+      }
+      fingerprint.getTemplateCount();
+      hasTemplates = fingerprint.templateCount > 0;
+    }
+    acknowledgeCommand(success, success
+      ? "Admin fingerprint templates reconciled"
+      : "Admin fingerprint reconciliation failed; retry is safe");
+    publishStatus();
   } else if (strcmp(type, "DELETE_USER") == 0) {
     const uint16_t slot = document["fingerprint_slot"] | 0;
     uint16_t slotsToDelete[3] = {};
