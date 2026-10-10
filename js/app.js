@@ -9,6 +9,9 @@ let viewPollTimer = null;
 let activeDeviceId = null;
 let confirmationResolver = null;
 let confirmationReturnFocus = null;
+const logPageSize = 10;
+const smsLogState = { page: 1, total: 0, from: '', to: '' };
+const accessLogState = { page: 1, total: 0, from: '', to: '', eventType: '' };
 
 // ============================================================
 // Bootstrapping
@@ -26,6 +29,7 @@ document.addEventListener('DOMContentLoaded', () => {
   wireOverview();
   wireUsers();
   wireModeAndGuest();
+  wireSmsLogFilters();
   wireAccessLogFilter();
   wireAdmins();
 });
@@ -213,7 +217,7 @@ async function loadOverview() {
   try {
     const [devices, log] = await Promise.all([
       apiFetch('/devices'),
-      apiFetch('/access-log?limit=30'),
+      apiFetch('/access-log?limit=5'),
     ]);
     activeDeviceId = devices[0]?.device_id || null;
     renderDeviceCards(devices);
@@ -274,15 +278,12 @@ function renderDeviceCards(devices) {
             ${escapeHtml(connectivity)}
           </span>
         </div>
-        <div class="stat-row"><span class="stat-label">Connectivity</span><span class="stat-value">${escapeHtml(connectivity)}</span></div>
         <div class="stat-row"><span class="stat-label">Mode</span><span class="stat-value mode-${d.mode}">${d.mode}</span></div>
         <div class="stat-row"><span class="stat-label">Physical lock state</span><span class="stat-value">${escapeHtml(d.lock_state || 'UNKNOWN')}</span></div>
         <div class="stat-row"><span class="stat-label">Command status</span><span class="stat-value">${escapeHtml(commandStatus)}</span></div>
         <div class="stat-row"><span class="stat-label">Status</span><span class="stat-value">${escapeHtml(statusLabel)}</span></div>
         ${d.last_command ? `<div class="stat-row"><span class="stat-label">Last command</span><span class="stat-value">${escapeHtml(lastCommandSummaryText)}</span></div>` : ''}
         ${d.mode === 'GUEST' && d.guest_until ? `<div class="stat-row"><span class="stat-label">Guest window ends</span><span class="stat-value">${formatTime(d.guest_until)}</span></div>` : ''}
-        <div class="stat-row"><span class="stat-label">Battery</span><span class="stat-value">${d.battery != null ? d.battery + '%' : '—'}</span></div>
-        <div class="stat-row"><span class="stat-label">Queue depth</span><span class="stat-value">${d.queue_depth ?? 0}</span></div>
         <div class="stat-row"><span class="stat-label">Last seen</span><span class="stat-value">${formatTime(d.last_seen)}</span></div>
       </div>
     `;
@@ -403,13 +404,13 @@ function renderEmployees(employees) {
   body.querySelectorAll('button[data-action="delete"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const name = btn.closest('tr').querySelector('td').textContent.trim();
-      if (!await confirmAction('Delete authorized user?', `Remove ${name} from the Allow List?`, 'Delete user')) return;
+      if (!await confirmAction('Remove authorized user?', `Remove ${name} from Authorized Users?`, 'Remove user')) return;
       btn.disabled = true;
       setAppFeedback(`Deleting ${name}…`, 'pending');
       try {
         await apiFetch(`/employees/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
         await loadEmployees();
-        setAppFeedback(`${name} was removed from the Allow List.`, 'success');
+        setAppFeedback(`${name} was removed from Authorized Users.`, 'success');
       } catch (err) {
         setAppFeedback(`Unable to delete ${name}: ${err.message}`, 'error');
       } finally {
@@ -591,8 +592,11 @@ async function sendModeCommand(mode, extra = {}) {
 async function loadSmsLog() {
   setTableLoading('smsTableBody', 5);
   try {
-    const rows = await apiFetch('/sms-log?limit=200');
+    const query = buildLogQuery(smsLogState);
+    const result = await apiFetch(`/sms-log?${query}`);
     clearAppFeedback('sms');
+    smsLogState.total = result.total;
+    const rows = result.rows;
     document.getElementById('smsTableBody').innerHTML = rows.map((r) => `
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
@@ -601,7 +605,8 @@ async function loadSmsLog() {
         <td><span class="badge ${r.accepted ? 'ok' : 'bad'}">${r.accepted ? 'accepted' : 'rejected'}</span> ${r.reason ? `<span class="text-muted">${escapeHtml(r.reason)}</span>` : ''}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>
       </tr>
-    `).join('') || `<tr><td colspan="5" class="text-muted">No SMS commands logged yet.</td></tr>`;
+    `).join('') || `<tr><td colspan="5" class="text-muted">No SMS commands match these filters.</td></tr>`;
+    updateLogPagination('sms', smsLogState);
   } catch (err) {
     console.error('SMS log load failed:', err);
     showTableLoadError('smsTableBody', 5, err.message);
@@ -614,16 +619,34 @@ async function loadSmsLog() {
 // ============================================================
 
 function wireAccessLogFilter() {
-  document.getElementById('accessTypeFilter').addEventListener('change', loadAccessLog);
+  document.getElementById('accessLogFilters').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!applyDateFilters(accessLogState, 'accessFrom', 'accessTo')) return;
+    accessLogState.eventType = document.getElementById('accessTypeFilter').value;
+    accessLogState.page = 1;
+    loadAccessLog();
+  });
+  document.getElementById('clearAccessFilters').addEventListener('click', () => {
+    document.getElementById('accessLogFilters').reset();
+    accessLogState.from = '';
+    accessLogState.to = '';
+    accessLogState.eventType = '';
+    accessLogState.page = 1;
+    clearAppFeedback('access');
+    loadAccessLog();
+  });
+  document.getElementById('accessPreviousPage').addEventListener('click', () => changeLogPage(accessLogState, -1, loadAccessLog));
+  document.getElementById('accessNextPage').addEventListener('click', () => changeLogPage(accessLogState, 1, loadAccessLog));
 }
 
 async function loadAccessLog() {
   setTableLoading('accessTableBody', 6);
   try {
-    const type = document.getElementById('accessTypeFilter').value;
-    const query = type ? `?event_type=${encodeURIComponent(type)}&limit=200` : '?limit=200';
-    const rows = await apiFetch(`/access-log${query}`);
+    const query = buildLogQuery(accessLogState);
+    const result = await apiFetch(`/access-log?${query}`);
     clearAppFeedback('access');
+    accessLogState.total = result.total;
+    const rows = result.rows;
     document.getElementById('accessTableBody').innerHTML = rows.map((r) => `
       <tr>
         <td class="mono">${formatTime(r.synced_at)}</td>
@@ -633,12 +656,81 @@ async function loadAccessLog() {
         <td class="text-muted ${accessLogDetailClass(r.detail)}">${escapeHtml(accessLogDetail(r))}</td>
         <td class="mono">${escapeHtml(r.device_id)}</td>
       </tr>
-    `).join('') || `<tr><td colspan="6" class="text-muted">No events match this filter.</td></tr>`;
+    `).join('') || `<tr><td colspan="6" class="text-muted">No events match these filters.</td></tr>`;
+    updateLogPagination('access', accessLogState);
   } catch (err) {
     console.error('Access log load failed:', err);
     showTableLoadError('accessTableBody', 6, err.message);
     setAppFeedback(`Unable to load access history: ${err.message}`, 'error', 'access', true);
   }
+}
+
+function wireSmsLogFilters() {
+  document.getElementById('smsLogFilters').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!applyDateFilters(smsLogState, 'smsFrom', 'smsTo')) return;
+    smsLogState.page = 1;
+    loadSmsLog();
+  });
+  document.getElementById('clearSmsFilters').addEventListener('click', () => {
+    document.getElementById('smsLogFilters').reset();
+    smsLogState.from = '';
+    smsLogState.to = '';
+    smsLogState.page = 1;
+    clearAppFeedback('sms');
+    loadSmsLog();
+  });
+  document.getElementById('smsPreviousPage').addEventListener('click', () => changeLogPage(smsLogState, -1, loadSmsLog));
+  document.getElementById('smsNextPage').addEventListener('click', () => changeLogPage(smsLogState, 1, loadSmsLog));
+}
+
+function applyDateFilters(state, fromId, toId) {
+  const from = document.getElementById(fromId).value;
+  const to = document.getElementById(toId).value;
+  const view = state === smsLogState ? 'sms' : 'access';
+  if (from && to && from > to) {
+    setAppFeedback('The start time must be before the end time.', 'error', null, true, view);
+    return false;
+  }
+  state.from = toSqlDateTime(from);
+  state.to = toSqlDateTime(to);
+  clearAppFeedback(view);
+  return true;
+}
+
+function toSqlDateTime(value) {
+  if (!value) return '';
+  return new Date(value).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function buildLogQuery(state) {
+  const params = new URLSearchParams({
+    paged: '1',
+    limit: String(logPageSize),
+    offset: String((state.page - 1) * logPageSize),
+  });
+  if (state.from) params.set('from', state.from);
+  if (state.to) params.set('to', state.to);
+  if (state.eventType) params.set('event_type', state.eventType);
+  return params.toString();
+}
+
+function updateLogPagination(prefix, state) {
+  const totalPages = Math.ceil(state.total / logPageSize);
+  const pageStatus = document.getElementById(`${prefix}PageStatus`);
+  pageStatus.textContent = state.total === 0
+    ? '0 results'
+    : `Page ${state.page} of ${totalPages} · ${state.total} results`;
+  document.getElementById(`${prefix}PreviousPage`).disabled = state.page <= 1;
+  document.getElementById(`${prefix}NextPage`).disabled = state.page >= totalPages;
+}
+
+function changeLogPage(state, direction, loadPage) {
+  const totalPages = Math.ceil(state.total / logPageSize);
+  const nextPage = state.page + direction;
+  if (nextPage < 1 || nextPage > totalPages) return;
+  state.page = nextPage;
+  loadPage();
 }
 
 function accessLogActor(row) {
@@ -668,6 +760,22 @@ function accessLogDetailClass(detail) {
 // ============================================================
 
 function wireAdmins() {
+  const addAdminPanel = document.getElementById('addAdminPanel');
+  const addAdminToggle = document.getElementById('toggleAddAdminBtn');
+  const closeAddAdminForm = () => {
+    addAdminPanel.classList.add('hidden');
+    addAdminToggle.setAttribute('aria-expanded', 'false');
+  };
+  addAdminToggle.addEventListener('click', () => {
+    const open = addAdminPanel.classList.toggle('hidden') === false;
+    addAdminToggle.setAttribute('aria-expanded', String(open));
+    if (open) document.getElementById('adminPhone').focus();
+  });
+  document.getElementById('cancelAddAdminBtn').addEventListener('click', () => {
+    closeAddAdminForm();
+    addAdminToggle.focus();
+  });
+
   document.getElementById('addAdminForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const phone = document.getElementById('adminPhone').value.trim();
@@ -681,6 +789,7 @@ function wireAdmins() {
     try {
       await apiFetch('/admins', { method: 'POST', body: JSON.stringify({ phone, name, username, password }) });
       e.target.reset();
+      closeAddAdminForm();
       await loadAdmins();
       setAppFeedback('Admin account added.', 'success');
     } catch (err) {
@@ -701,23 +810,10 @@ async function loadAdmins() {
       return;
     }
     document.getElementById('adminTableBody').innerHTML = admins.map((a) => {
-      let slots = [];
-      try {
-        const parsedSlots = JSON.parse(a.fingerprint_slots || '[]');
-        if (Array.isArray(parsedSlots)) slots = parsedSlots;
-      } catch (_) { /* no saved fingerprint slots */ }
-      const backedUpSlots = String(a.template_backup_slots || '').split(',').filter(Boolean).map(Number);
-      const pendingSlots = slots.filter((slot) => !backedUpSlots.includes(Number(slot)));
       const enrollmentStatus = a.fingerprint_status || 'not_enrolled';
-      const backupStatus = [
-        pendingSlots.length > 0
-          ? `backup pending (retrying) ${pendingSlots.join(', ')}`
-          : slots.length > 0 ? 'backed up' : '',
-        Number(a.template_restore_error_count || 0) > 0 ? 'restore issue' : '',
-      ].filter(Boolean).map((status) => ` · ${status}`).join('');
-      const fingerprintStatus = enrollmentStatus === 'enrolled' && slots.length > 0
-        ? `Enrolled · slots ${slots.join(', ')}${backupStatus}`
-        : enrollmentStatus.replace('_', ' ') + backupStatus;
+      const fingerprintStatus = enrollmentStatus === 'not_enrolled'
+        ? 'UNENROLLED'
+        : enrollmentStatus.replace(/_/g, ' ').toUpperCase();
       const fingerprintBadgeClass = {
         enrolled: 'ok',
         pending: 'pending',
@@ -895,15 +991,17 @@ async function waitForAdminFingerprintReconciliation(commandId, deviceId, adminN
 // ============================================================
 
 function hide(id) { document.getElementById(id).classList.add('hidden'); }
-function setAppFeedback(message, type = 'error', retryView = null, clearOnLoad = false) {
+function setAppFeedback(message, type = 'error', retryView = null, clearOnLoad = false, ownerView = null) {
   const feedback = document.getElementById('appFeedback');
   const retry = document.getElementById('appFeedbackRetry');
   feedback.className = `app-feedback ${type}`;
   document.getElementById('appFeedbackMessage').textContent = message;
   retry.hidden = !retryView;
-  if (retryView) {
-    retry.dataset.retryView = retryView;
-    feedback.dataset.view = retryView;
+  if (retryView || ownerView) {
+    const view = retryView || ownerView;
+    feedback.dataset.view = view;
+    if (retryView) retry.dataset.retryView = retryView;
+    else delete retry.dataset.retryView;
   } else {
     delete retry.dataset.retryView;
     delete feedback.dataset.view;

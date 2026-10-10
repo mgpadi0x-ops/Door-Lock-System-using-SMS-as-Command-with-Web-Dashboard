@@ -95,8 +95,8 @@
     <button class="nav-item" data-view="sms">SMS Log</button>
     <button class="nav-item" data-view="access">Access Log</button>
     <div class="nav-label">User Management</div>
-    <button class="nav-item" data-view="users">Allow List</button>
-    <button class="nav-item" data-view="admins">Admins</button>
+    <button class="nav-item" data-view="users">Authorized Users</button>
+    <button class="nav-item" data-view="admins">Admin Accounts</button>
     <div class="nav-spacer"></div>
     <button class="nav-item" id="logoutBtn"><span class="nav-icon" aria-hidden="true">↪</span> Log out</button>
   </nav>
@@ -128,20 +128,21 @@
         <div id="overviewCommandFeedback" class="feedback helptext" role="status" aria-live="polite"></div>
       </div>
 
-      <div id="deviceCards"></div>
-
-      <div class="panel">
-        <div class="section-heading"><div><p class="eyebrow">EVENT STREAM</p><h2>Live audit log</h2></div><span class="live-label"><span class="pill-dot live dot-online"></span> LIVE</span></div>
-        <div id="overviewLogTail" class="log-tail"></div>
+      <div class="overview-details-grid">
+        <div class="panel overview-audit-panel">
+          <div class="section-heading"><div><p class="eyebrow">EVENT STREAM</p><h2>Live audit log</h2></div><span class="live-label"><span class="pill-dot live dot-online"></span> LIVE</span></div>
+          <div id="overviewLogTail" class="log-tail"></div>
+        </div>
+        <div id="deviceCards"></div>
       </div>
     </section>
 
-    <!-- ---------- Allow List ---------- -->
+    <!-- ---------- Authorized Users ---------- -->
     <section id="view-users" class="view hidden">
-      <div class="topbar"><div><p class="eyebrow">IDENTITY MANAGEMENT</p><h1>Allow List</h1><p class="page-subtitle">People authorized to use the fingerprint scanner.</p></div></div>
+      <div class="topbar"><div><p class="eyebrow">USER MANAGEMENT</p><h1>Authorized Users</h1><p class="page-subtitle">Manage people authorized to use the fingerprint scanner.</p></div></div>
 
       <div class="panel">
-        <h2>Authorized Users</h2>
+        <div class="management-panel-heading"><h2>User Directory</h2></div>
         <table>
           <thead><tr><th>Use</th><th>Name</th><th>Role</th><th>Status</th><th>Fingerprint backup</th><th></th></tr></thead>
           <tbody id="employeeTableBody"></tbody>
@@ -196,10 +197,23 @@
     <section id="view-sms" class="view hidden">
       <div class="topbar"><div><p class="eyebrow">AUDIT TRAIL</p><h1>SMS Command History</h1><p class="page-subtitle">Commands received by the GSM gateway.</p></div></div>
       <div class="panel">
+        <form id="smsLogFilters" class="log-filters">
+          <div class="field"><label for="smsFrom">From</label><input id="smsFrom" type="datetime-local" /></div>
+          <div class="field"><label for="smsTo">To</label><input id="smsTo" type="datetime-local" /></div>
+          <div class="log-filter-actions">
+            <button class="btn primary" type="submit">Apply</button>
+            <button id="clearSmsFilters" class="btn" type="button">Clear</button>
+          </div>
+        </form>
         <table>
           <thead><tr><th>Time</th><th>Who</th><th>Command</th><th>Result</th><th>Device</th></tr></thead>
           <tbody id="smsTableBody"></tbody>
         </table>
+        <div class="log-pagination" aria-label="SMS log pages">
+          <button id="smsPreviousPage" class="btn" type="button" aria-label="Previous SMS log page">Previous</button>
+          <span id="smsPageStatus" class="text-muted" aria-live="polite"></span>
+          <button id="smsNextPage" class="btn" type="button" aria-label="Next SMS log page">Next</button>
+        </div>
       </div>
     </section>
 
@@ -207,29 +221,42 @@
     <section id="view-access" class="view hidden">
       <div class="topbar">
         <div><p class="eyebrow">AUDIT TRAIL</p><h1>Access Log</h1><p class="page-subtitle">Every access decision, command, and override.</p></div>
-        <select id="accessTypeFilter">
+      </div>
+      <div class="panel">
+        <form id="accessLogFilters" class="log-filters">
+          <div class="field"><label for="accessFrom">From</label><input id="accessFrom" type="datetime-local" /></div>
+          <div class="field"><label for="accessTo">To</label><input id="accessTo" type="datetime-local" /></div>
+          <div class="field"><label for="accessTypeFilter">Event type</label><select id="accessTypeFilter">
           <option value="">All event types</option>
           <option value="fingerprint">Fingerprint</option>
           <option value="sms_command">SMS command</option>
           <option value="key_override">Key override</option>
           <option value="guest_access">Guest access</option>
           <option value="dashboard_command">Dashboard command</option>
-        </select>
-      </div>
-      <div class="panel">
+          </select></div>
+          <div class="log-filter-actions">
+            <button class="btn primary" type="submit">Apply</button>
+            <button id="clearAccessFilters" class="btn" type="button">Clear</button>
+          </div>
+        </form>
         <table>
           <thead><tr><th>Time</th><th>Type</th><th>Who / What</th><th>Mode</th><th>Detail</th><th>Device</th></tr></thead>
           <tbody id="accessTableBody"></tbody>
         </table>
+        <div class="log-pagination" aria-label="Access log pages">
+          <button id="accessPreviousPage" class="btn" type="button" aria-label="Previous access log page">Previous</button>
+          <span id="accessPageStatus" class="text-muted" aria-live="polite"></span>
+          <button id="accessNextPage" class="btn" type="button" aria-label="Next access log page">Next</button>
+        </div>
       </div>
     </section>
 
     <!-- ---------- Admins ---------- -->
     <section id="view-admins" class="view hidden">
-      <div class="topbar"><div><p class="eyebrow">SYSTEM ADMINISTRATION</p><h1>Admin Accounts</h1><p class="page-subtitle">Manage dashboard operators and phone access.</p></div></div>
+      <div class="topbar"><div><p class="eyebrow">USER MANAGEMENT</p><h1>Admin Accounts</h1><p class="page-subtitle">Manage dashboard administrators and their phone access.</p></div></div>
 
-      <div class="panel">
-        <h2>Add an admin</h2>
+      <div id="addAdminPanel" class="panel hidden">
+        <h2>Add Admin Account</h2>
         <p class="helptext">To enroll an admin fingerprint, send ENROLL Full Name ADMIN from that admin's registered phone. The phone and name must match this dashboard record. Employees do not need phone numbers.</p>
         <form id="addAdminForm">
           <div class="grid-2">
@@ -240,12 +267,18 @@
             <div class="field"><label for="adminUsername">USERNAME</label><input id="adminUsername" /></div>
             <div class="field"><label for="adminPassword">PASSWORD</label><input id="adminPassword" type="password" /></div>
           </div>
-          <button class="btn primary" type="submit">Add admin</button>
+          <div class="btn-row">
+            <button class="btn primary" type="submit">Add Admin</button>
+            <button id="cancelAddAdminBtn" class="btn" type="button">Cancel</button>
+          </div>
         </form>
       </div>
 
       <div class="panel">
-        <h2>All admins</h2>
+        <div class="management-panel-heading">
+          <h2>Admin Directory</h2>
+          <button id="toggleAddAdminBtn" class="btn primary" type="button" aria-expanded="false" aria-controls="addAdminPanel">Add Admin</button>
+        </div>
         <table>
           <thead><tr><th>Phone</th><th>Name</th><th>Username</th><th>Added by</th><th>Fingerprint</th><th></th></tr></thead>
           <tbody id="adminTableBody"></tbody>
