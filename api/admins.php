@@ -17,11 +17,18 @@ function admins_list(): void {
     prune_expired_admin_fingerprint_enrollments($pdo);
     $deviceId = single_device_id($pdo);
     $stmt = $pdo->prepare(
-        'SELECT a.phone, a.name, a.username, a.added_by, a.added_at, a.fingerprint_status, a.fingerprint_slots,
+        'SELECT a.phone, a.name, a.username, a.added_by,
+            CASE
+                WHEN a.added_by IS NULL OR a.added_by = \'\' OR a.added_by = \'seed\' THEN \'System\'
+                ELSE COALESCE(creator.name, \'Unknown admin\')
+            END AS added_by_name,
+            a.added_at, a.fingerprint_status, a.fingerprint_slots,
             (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :backup_device AND ft.employee_id = a.fingerprint_employee_id AND ft.template_revision <> \'\') AS template_backup_count,
             (SELECT GROUP_CONCAT(ft.fingerprint_slot ORDER BY ft.fingerprint_slot) FROM fingerprint_templates ft WHERE ft.device_id = :slots_device AND ft.employee_id = a.fingerprint_employee_id AND ft.template_revision <> \'\') AS template_backup_slots,
             (SELECT COUNT(*) FROM fingerprint_templates ft WHERE ft.device_id = :error_device AND ft.employee_id = a.fingerprint_employee_id AND ft.restore_error IS NOT NULL) AS template_restore_error_count
-         FROM admins a ORDER BY a.added_at'
+         FROM admins a
+         LEFT JOIN admins creator ON creator.phone = a.added_by
+         ORDER BY a.added_at'
     );
     $stmt->execute([
         ':backup_device' => $deviceId,

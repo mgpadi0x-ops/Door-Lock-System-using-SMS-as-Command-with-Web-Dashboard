@@ -358,28 +358,52 @@ function renderEmployees(employees) {
     const restoreErrors = Number(emp.template_restore_error_count || 0);
     const pendingSlots = slots.filter((slot) => !backedUpSlots.includes(slot));
     const backupStatus = slots.length === 0
-      ? 'No fingerprint slots'
+      ? 'Not enrolled'
       : [
           pendingSlots.length > 0
-            ? `Backup pending (retrying) · slots ${pendingSlots.join(', ')}`
+            ? 'Backup pending (retrying)'
             : `${backedUpCount}/${slots.length} backed up`,
           restoreErrors > 0 ? 'restore issue' : '',
         ].filter(Boolean).join(' · ');
     return `
     <tr>
       <td><input type="checkbox" class="authorized-user" data-slots="${escapeHtml(emp.fingerprint_slots || JSON.stringify(emp.fingerprint_slot ? [Number(emp.fingerprint_slot)] : []))}" ${emp.status === 'active' ? 'checked' : ''} ${emp.fingerprint_slot ? '' : 'disabled'} aria-label="Allow ${escapeHtml(emp.name)}"></td>
-      <td><input class="user-name" value="${escapeHtml(emp.name)}" data-id="${escapeHtml(emp.id)}"></td>
-      <td><input class="user-role" value="${escapeHtml(emp.role || 'AUTHORIZED')}" data-id="${escapeHtml(emp.id)}"></td>
+      <td><input class="user-name user-editable admin-editable" value="${escapeHtml(emp.name)}" data-id="${escapeHtml(emp.id)}" aria-label="Name for ${escapeHtml(emp.name)}" readonly></td>
+      <td><input class="user-role user-editable admin-editable" value="${escapeHtml(emp.role || 'AUTHORIZED')}" data-id="${escapeHtml(emp.id)}" aria-label="Role for ${escapeHtml(emp.name)}" readonly></td>
       <td><span class="badge ${emp.status === 'active' ? 'ok' : 'bad'}">${emp.status === 'inactive' ? 'Inactive' : 'Active'}</span></td>
       <td>${escapeHtml(backupStatus)}</td>
-      <td>
-        <button class="btn" data-action="toggle" data-id="${escapeHtml(emp.id)}" data-status="${emp.status}">${emp.status === 'active' ? 'Deactivate' : 'Reactivate'}</button>
-        <button class="btn" data-action="save" data-id="${escapeHtml(emp.id)}">Save</button>
-        <button class="btn danger" data-action="delete" data-id="${escapeHtml(emp.id)}">Delete</button>
+      <td class="admin-actions user-actions">
+        <button class="btn icon-btn" type="button" data-action="toggle" data-id="${escapeHtml(emp.id)}" data-status="${emp.status}" title="${emp.status === 'active' ? 'Deactivate' : 'Reactivate'} ${escapeHtml(emp.name)}" aria-label="${emp.status === 'active' ? 'Deactivate' : 'Reactivate'} ${escapeHtml(emp.name)}">
+          <svg aria-hidden="true" viewBox="0 0 24 24">${emp.status === 'active' ? '<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/>' : '<circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/>'}</svg>
+        </button>
+        <button class="btn icon-btn" type="button" data-action="edit-user" title="Edit authorized user" aria-label="Edit ${escapeHtml(emp.name)}">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
+        </button>
+        <button class="btn icon-btn" type="button" data-action="save-user" data-id="${escapeHtml(emp.id)}" title="Save authorized user" aria-label="Save ${escapeHtml(emp.name)}" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
+        </button>
+        <button class="btn danger icon-btn" type="button" data-action="delete" data-id="${escapeHtml(emp.id)}" data-name="${escapeHtml(emp.name)}" title="Remove authorized user" aria-label="Remove ${escapeHtml(emp.name)}">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+        </button>
       </td>
     </tr>
   `;
   }).join('');
+
+  body.querySelectorAll('button[data-action="edit-user"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = btn.closest('tr');
+      const nameInput = row.querySelector('.user-name');
+      row.querySelectorAll('.user-editable').forEach((input) => {
+        input.readOnly = false;
+        input.classList.add('is-editing');
+      });
+      btn.hidden = true;
+      row.querySelector('[data-action="save-user"]').hidden = false;
+      nameInput.focus();
+      nameInput.select();
+    });
+  });
 
   body.querySelectorAll('button[data-action="toggle"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -403,7 +427,7 @@ function renderEmployees(employees) {
 
   body.querySelectorAll('button[data-action="delete"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const name = btn.closest('tr').querySelector('td').textContent.trim();
+      const name = btn.dataset.name;
       if (!await confirmAction('Remove authorized user?', `Remove ${name} from Authorized Users?`, 'Remove user')) return;
       btn.disabled = true;
       setAppFeedback(`Deleting ${name}…`, 'pending');
@@ -419,7 +443,7 @@ function renderEmployees(employees) {
     });
   });
 
-  body.querySelectorAll('button[data-action="save"]').forEach((btn) => {
+  body.querySelectorAll('button[data-action="save-user"]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const row = btn.closest('tr');
       btn.disabled = true;
@@ -829,7 +853,7 @@ async function loadAdmins() {
         <td><input class="admin-phone admin-editable" data-admin-field="phone" value="${escapeHtml(a.phone)}" aria-label="Phone for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
         <td><input class="admin-name admin-editable" data-admin-field="name" value="${escapeHtml(a.name || '')}" aria-label="Name for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
         <td><input class="admin-username admin-editable mono" data-admin-field="username" value="${escapeHtml(a.username || '')}" aria-label="Username for ${escapeHtml(a.name || a.username || 'admin')}" readonly></td>
-        <td class="mono">${escapeHtml(a.added_by || 'seed')}</td>
+        <td>${escapeHtml(a.added_by_name || 'System')}</td>
         <td><span class="badge ${fingerprintBadgeClass}">${escapeHtml(fingerprintStatus)}</span></td>
         <td class="admin-actions">
           ${reconcileButton}

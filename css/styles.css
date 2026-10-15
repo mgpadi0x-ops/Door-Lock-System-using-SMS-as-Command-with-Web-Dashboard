@@ -578,8 +578,8 @@ tbody tr:hover { background: rgba(69,184,232,.045); }
 .admin-editable.is-editing { background: #081729; border-color: #294761; }
 .admin-editable.is-editing:focus { border-color: var(--accent-wire); outline: none; box-shadow: 0 0 0 3px rgba(69,184,232,.12); }
 .admin-actions { white-space: nowrap; }
-.management-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; margin-bottom: 14px; }
-.management-panel-heading h2 { margin: 0; }
+.user-actions .icon-btn { margin-right: 4px; }
+.management-panel-heading { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-height: 40px; margin-bottom: 10px; }
 .icon-btn {
   display: inline-flex;
   width: 36px;
